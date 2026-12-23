@@ -28,6 +28,14 @@ png = "0.18.0"
 # compile clean for all four Android ABIs, iOS device+sim, and macOS via a
 # local NDK/Xcode spike before this was flipped on.
 libwebp-sys = "0.14.4"
+# Canvas drawing primitives (filled/stroked rects, single-line text) for
+# building thumbnails from scratch (e.g. a spreadsheet grid) rather than only
+# transforming an already-decoded image. `default-features = false` drops
+# `rayon` (parallelism we don't need for a handful of draw calls) and `fft`
+# (unrelated to drawing); `text` is the one default feature we do want, and
+# is what pulls in `ab_glyph` for glyph rasterization.
+imageproc = { version = "0.27", default-features = false, features = ["text"] }
+ab_glyph = "0.2"
 
 [features]
 bench = []

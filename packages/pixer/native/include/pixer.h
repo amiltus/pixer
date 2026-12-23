@@ -166,6 +166,10 @@ typedef struct ImageMetadata {
   uint8_t format;
 } ImageMetadata;
 
+typedef struct FontHandle {
+  uint8_t _private[0];
+} FontHandle;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -407,6 +411,98 @@ struct ImageHandle *pixer_grayscale(const struct ImageHandle *handle);
  * Invert colors (returns new image)
  */
 struct ImageHandle *pixer_invert(const struct ImageHandle *handle);
+
+/**
+ * Create a blank canvas of `width` x `height`, filled with the given RGBA
+ * background color. Returns null if `width` or `height` is zero.
+ */
+struct ImageHandle *pixer_canvas_new(uint32_t width,
+                                     uint32_t height,
+                                     uint8_t r,
+                                     uint8_t g,
+                                     uint8_t b,
+                                     uint8_t a);
+
+/**
+ * Draw a filled rectangle onto `handle` in place.
+ *
+ * `x`/`y` may be negative and the rect may extend past the canvas edge -
+ * `imageproc` clips to the canvas bounds. A zero `width` or `height` is a
+ * no-op, not an error.
+ */
+ImageErrorCode pixer_draw_filled_rect(struct ImageHandle *handle,
+                                      int32_t x,
+                                      int32_t y,
+                                      uint32_t width,
+                                      uint32_t height,
+                                      uint8_t r,
+                                      uint8_t g,
+                                      uint8_t b,
+                                      uint8_t a);
+
+/**
+ * Draw a 1px rectangle outline onto `handle` in place.
+ *
+ * For a visually thicker border, call this (or `pixer_draw_filled_rect`
+ * with a thin strip) more than once at adjacent offsets - there's no
+ * `stroke_width` parameter here, matching `imageproc::drawing`'s own
+ * `draw_hollow_rect_mut`, which this wraps directly.
+ */
+ImageErrorCode pixer_draw_hollow_rect(struct ImageHandle *handle,
+                                      int32_t x,
+                                      int32_t y,
+                                      uint32_t width,
+                                      uint32_t height,
+                                      uint8_t r,
+                                      uint8_t g,
+                                      uint8_t b,
+                                      uint8_t a);
+
+/**
+ * Load a font from in-memory TrueType/OpenType font file bytes.
+ *
+ * Returns null if the bytes are empty, don't parse as a font, or `len`
+ * doesn't match a readable region. The font data is copied, so the caller's
+ * buffer does not need to outlive the returned handle.
+ */
+struct FontHandle *pixer_font_load_from_memory(const uint8_t *data, uintptr_t len);
+
+/**
+ * Free a font handle returned by `pixer_font_load_from_memory`.
+ */
+void pixer_font_free(struct FontHandle *handle);
+
+/**
+ * Draw one line of left-to-right text onto `handle` in place, top-left
+ * origin at `(x, y)`, at `size` pixels tall. No wrapping or line-breaking:
+ * embedded `\n` is drawn as a glyph like any other (likely a blank box, since
+ * most fonts have no visible glyph for it) rather than starting a new line.
+ *
+ * Returns `InvalidPath` if `text` isn't valid UTF-8 (matching
+ * `cstr_to_str`'s existing error mapping elsewhere in this file), and
+ * `InvalidParameter` if `size` isn't finite and positive.
+ */
+ImageErrorCode pixer_draw_text(struct ImageHandle *handle,
+                               const struct FontHandle *font,
+                               int32_t x,
+                               int32_t y,
+                               float size,
+                               uint8_t r,
+                               uint8_t g,
+                               uint8_t b,
+                               uint8_t a,
+                               const char *text);
+
+/**
+ * Measure the width in pixels that `text` would occupy if drawn at `size`
+ * with `pixer_draw_text`, so callers can truncate/ellipsize before drawing.
+ *
+ * This sums each glyph's own advance width; it does not apply kerning
+ * pairs, so it's a slight overestimate for most proportional fonts - fine
+ * for "does this fit, or do I need to cut it shorter", not meant to be
+ * pixel-exact. Returns `0.0` for empty text or a null/invalid font.
+ */
+float pixer_measure_text_width(const struct FontHandle *font, float size, const char *text);
 
 #ifdef __cplusplus
 }  // extern "C"

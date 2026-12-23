@@ -1,3 +1,7 @@
+## Unreleased
+
+- **Added:** Canvas drawing primitives for composing a thumbnail or diagram from scratch rather than only transforming an existing image: `Pixer.canvas(width, height, {r, g, b, a})`, `Pixer.drawFilledRect(...)`, `Pixer.drawHollowRect(...)`, `PixerFont.fromBytes(bytes)`, `Pixer.drawText(...)`, and `Pixer.measureTextWidth(font, size, text)`. Unlike every other `Pixer` method, the three draw methods mutate the receiver in place rather than returning a new instance — see their doc comments for why.
+
 ## 0.0.8
 
 - Provide example and improve pubdev points.

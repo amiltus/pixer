@@ -1215,6 +1215,256 @@ pub extern "C" fn pixer_invert(handle: *const ImageHandle) -> *mut ImageHandle {
     .unwrap_or(std::ptr::null_mut())
 }
 
+// ============================================================================
+// Canvas Drawing (rects, text)
+// ============================================================================
+//
+// Unlike every op above, which transforms an already-decoded image and
+// returns a *new* handle, these build a scene up by mutating one canvas in
+// place (create, then draw rect, draw text, draw rect, ... then encode) -
+// the natural shape for compositing something like a spreadsheet-grid
+// thumbnail from scratch, and far cheaper than cloning the whole image on
+// every draw call. `with_image_mut` is this section's equivalent of
+// `with_image` above.
+//
+// Text has no shaping (no kerning pairs, no bidi, no line-breaking) - each
+// call draws one line of left-to-right text starting at (x, y), top-left
+// origin. That's a deliberate scope cut: this is for short single-line
+// labels (table cells, headers), not a general text layout engine. Callers
+// that need wrapping or truncation measure first with
+// `pixer_measure_text_width` and decide what substring to draw themselves.
+
+fn with_image_mut<R>(handle: *mut ImageHandle, f: impl FnOnce(&mut DynamicImage) -> R) -> Option<R> {
+    if handle.is_null() {
+        None
+    } else {
+        let img = unsafe { &mut *(handle as *mut DynamicImage) };
+        Some(f(img))
+    }
+}
+
+/// Runs `f` against `img`'s pixels as a mutable `RgbaImage`, then writes the
+/// (possibly reallocated) result back into `img` as `ImageRgba8` - needed
+/// because `imageproc`'s drawing functions require a concrete `RgbaImage`,
+/// not the enum-dispatched `DynamicImage`, and because draws must survive
+/// regardless of the canvas's original color type.
+fn draw_on_rgba(img: &mut DynamicImage, f: impl FnOnce(&mut image::RgbaImage)) {
+    let mut buf = img.to_rgba8();
+    f(&mut buf);
+    *img = DynamicImage::ImageRgba8(buf);
+}
+
+/// Create a blank canvas of `width` x `height`, filled with the given RGBA
+/// background color. Returns null if `width` or `height` is zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_canvas_new(
+    width: u32,
+    height: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> *mut ImageHandle {
+    if width == 0 || height == 0 {
+        return std::ptr::null_mut();
+    }
+
+    let buf = image::RgbaImage::from_pixel(width, height, image::Rgba([r, g, b, a]));
+    into_handle(DynamicImage::ImageRgba8(buf))
+}
+
+/// Draw a filled rectangle onto `handle` in place.
+///
+/// `x`/`y` may be negative and the rect may extend past the canvas edge -
+/// `imageproc` clips to the canvas bounds. A zero `width` or `height` is a
+/// no-op, not an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_draw_filled_rect(
+    handle: *mut ImageHandle,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> ImageErrorCode {
+    if width == 0 || height == 0 {
+        return ImageErrorCode::Success;
+    }
+
+    with_image_mut(handle, |img| {
+        draw_on_rgba(img, |buf| {
+            imageproc::drawing::draw_filled_rect_mut(
+                buf,
+                imageproc::rect::Rect::at(x, y).of_size(width, height),
+                image::Rgba([r, g, b, a]),
+            );
+        });
+        ImageErrorCode::Success
+    })
+    .unwrap_or(ImageErrorCode::InvalidPointer)
+}
+
+/// Draw a 1px rectangle outline onto `handle` in place.
+///
+/// For a visually thicker border, call this (or `pixer_draw_filled_rect`
+/// with a thin strip) more than once at adjacent offsets - there's no
+/// `stroke_width` parameter here, matching `imageproc::drawing`'s own
+/// `draw_hollow_rect_mut`, which this wraps directly.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_draw_hollow_rect(
+    handle: *mut ImageHandle,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> ImageErrorCode {
+    if width == 0 || height == 0 {
+        return ImageErrorCode::Success;
+    }
+
+    with_image_mut(handle, |img| {
+        draw_on_rgba(img, |buf| {
+            imageproc::drawing::draw_hollow_rect_mut(
+                buf,
+                imageproc::rect::Rect::at(x, y).of_size(width, height),
+                image::Rgba([r, g, b, a]),
+            );
+        });
+        ImageErrorCode::Success
+    })
+    .unwrap_or(ImageErrorCode::InvalidPointer)
+}
+
+#[repr(C)]
+pub struct FontHandle {
+    _private: [u8; 0],
+}
+
+/// Load a font from in-memory TrueType/OpenType font file bytes.
+///
+/// Returns null if the bytes are empty, don't parse as a font, or `len`
+/// doesn't match a readable region. The font data is copied, so the caller's
+/// buffer does not need to outlive the returned handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_font_load_from_memory(data: *const u8, len: usize) -> *mut FontHandle {
+    if data.is_null() || len == 0 {
+        return std::ptr::null_mut();
+    }
+
+    let bytes = unsafe { slice::from_raw_parts(data, len) }.to_vec();
+    match ab_glyph::FontArc::try_from_vec(bytes) {
+        Ok(font) => Box::into_raw(Box::new(font)) as *mut FontHandle,
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Free a font handle returned by `pixer_font_load_from_memory`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_font_free(handle: *mut FontHandle) {
+    if !handle.is_null() {
+        unsafe {
+            let _ = Box::from_raw(handle as *mut ab_glyph::FontArc);
+        }
+    }
+}
+
+fn with_font<R>(handle: *const FontHandle, f: impl FnOnce(&ab_glyph::FontArc) -> R) -> Option<R> {
+    if handle.is_null() {
+        None
+    } else {
+        let font = unsafe { &*(handle as *const ab_glyph::FontArc) };
+        Some(f(font))
+    }
+}
+
+/// Draw one line of left-to-right text onto `handle` in place, top-left
+/// origin at `(x, y)`, at `size` pixels tall. No wrapping or line-breaking:
+/// embedded `\n` is drawn as a glyph like any other (likely a blank box, since
+/// most fonts have no visible glyph for it) rather than starting a new line.
+///
+/// Returns `InvalidPath` if `text` isn't valid UTF-8 (matching
+/// `cstr_to_str`'s existing error mapping elsewhere in this file), and
+/// `InvalidParameter` if `size` isn't finite and positive.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_draw_text(
+    handle: *mut ImageHandle,
+    font: *const FontHandle,
+    x: i32,
+    y: i32,
+    size: f32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+    text: *const c_char,
+) -> ImageErrorCode {
+    if !size.is_finite() || size <= 0.0 {
+        return ImageErrorCode::InvalidParameter;
+    }
+    let text = match cstr_to_str(text) {
+        Ok(s) => s,
+        Err(_) => return ImageErrorCode::InvalidPath,
+    };
+
+    let drew = with_font(font, |font| {
+        with_image_mut(handle, |img| {
+            draw_on_rgba(img, |buf| {
+                imageproc::drawing::draw_text_mut(
+                    buf,
+                    image::Rgba([r, g, b, a]),
+                    x,
+                    y,
+                    ab_glyph::PxScale::from(size),
+                    font,
+                    &text,
+                );
+            });
+        })
+    });
+
+    match drew {
+        Some(Some(())) => ImageErrorCode::Success,
+        _ => ImageErrorCode::InvalidPointer,
+    }
+}
+
+/// Measure the width in pixels that `text` would occupy if drawn at `size`
+/// with `pixer_draw_text`, so callers can truncate/ellipsize before drawing.
+///
+/// This sums each glyph's own advance width; it does not apply kerning
+/// pairs, so it's a slight overestimate for most proportional fonts - fine
+/// for "does this fit, or do I need to cut it shorter", not meant to be
+/// pixel-exact. Returns `0.0` for empty text or a null/invalid font.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_measure_text_width(
+    font: *const FontHandle,
+    size: f32,
+    text: *const c_char,
+) -> f32 {
+    if !size.is_finite() || size <= 0.0 {
+        return 0.0;
+    }
+    let Ok(text) = cstr_to_str(text) else {
+        return 0.0;
+    };
+
+    with_font(font, |font| {
+        use ab_glyph::{Font, ScaleFont};
+        let scaled = font.as_scaled(size);
+        text.chars()
+            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+            .sum()
+    })
+    .unwrap_or(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1602,5 +1852,157 @@ mod tests {
         let result = pixer_write_to_webp_lossy(handle, 101, &mut out_data, &mut out_len);
         assert!(matches!(result, ImageErrorCode::InvalidParameter));
         pixer_free(handle);
+    }
+
+    // ------------------------------------------------------------------------
+    // Canvas drawing
+    // ------------------------------------------------------------------------
+
+    fn test_font() -> *mut FontHandle {
+        const BYTES: &[u8] = include_bytes!("../test-assets/DejaVuSans.ttf");
+        let handle = pixer_font_load_from_memory(BYTES.as_ptr(), BYTES.len());
+        assert!(!handle.is_null(), "bundled test font must load");
+        handle
+    }
+
+    fn canvas_pixel(handle: *const ImageHandle, x: u32, y: u32) -> image::Rgba<u8> {
+        with_image(handle, |img| img.to_rgba8().get_pixel(x, y).to_owned()).unwrap()
+    }
+
+    #[test]
+    fn canvas_new_fills_background_color() {
+        let handle = pixer_canvas_new(10, 8, 10, 20, 30, 255);
+        assert!(!handle.is_null());
+        assert_eq!(canvas_pixel(handle, 0, 0), image::Rgba([10, 20, 30, 255]));
+        assert_eq!(canvas_pixel(handle, 9, 7), image::Rgba([10, 20, 30, 255]));
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn canvas_new_rejects_zero_dimensions() {
+        assert!(pixer_canvas_new(0, 8, 0, 0, 0, 255).is_null());
+        assert!(pixer_canvas_new(8, 0, 0, 0, 0, 255).is_null());
+    }
+
+    #[test]
+    fn draw_filled_rect_paints_only_its_bounds() {
+        let handle = pixer_canvas_new(10, 10, 255, 255, 255, 255);
+        let result = pixer_draw_filled_rect(handle, 2, 2, 4, 4, 255, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::Success));
+
+        // Inside the rect: red.
+        assert_eq!(canvas_pixel(handle, 2, 2), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(canvas_pixel(handle, 5, 5), image::Rgba([255, 0, 0, 255]));
+        // Outside the rect: untouched white background.
+        assert_eq!(canvas_pixel(handle, 0, 0), image::Rgba([255, 255, 255, 255]));
+        assert_eq!(canvas_pixel(handle, 6, 2), image::Rgba([255, 255, 255, 255]));
+
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn draw_filled_rect_clips_to_canvas_bounds_instead_of_erroring() {
+        let handle = pixer_canvas_new(4, 4, 255, 255, 255, 255);
+        // Extends well past the canvas on every side - must not panic or
+        // corrupt memory, matching imageproc's own clipping behavior.
+        let result = pixer_draw_filled_rect(handle, -5, -5, 20, 20, 0, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::Success));
+        assert_eq!(canvas_pixel(handle, 0, 0), image::Rgba([0, 0, 0, 255]));
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn draw_filled_rect_null_handle_reports_invalid_pointer() {
+        let result = pixer_draw_filled_rect(std::ptr::null_mut(), 0, 0, 2, 2, 0, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::InvalidPointer));
+    }
+
+    #[test]
+    fn draw_hollow_rect_paints_border_not_interior() {
+        let handle = pixer_canvas_new(10, 10, 255, 255, 255, 255);
+        let result = pixer_draw_hollow_rect(handle, 2, 2, 5, 5, 0, 0, 255, 255);
+        assert!(matches!(result, ImageErrorCode::Success));
+
+        // Border pixel: blue.
+        assert_eq!(canvas_pixel(handle, 2, 2), image::Rgba([0, 0, 255, 255]));
+        // Interior pixel: untouched white.
+        assert_eq!(canvas_pixel(handle, 4, 4), image::Rgba([255, 255, 255, 255]));
+
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn font_load_from_memory_rejects_garbage_bytes() {
+        let garbage = [0u8, 1, 2, 3, 4];
+        let handle = pixer_font_load_from_memory(garbage.as_ptr(), garbage.len());
+        assert!(handle.is_null());
+    }
+
+    #[test]
+    fn font_load_from_memory_rejects_empty() {
+        assert!(pixer_font_load_from_memory(std::ptr::null(), 0).is_null());
+    }
+
+    #[test]
+    fn draw_text_changes_pixels_in_its_area() {
+        let canvas = pixer_canvas_new(100, 40, 255, 255, 255, 255);
+        let font = test_font();
+        let text = CString::new("Hi").unwrap();
+
+        let result =
+            pixer_draw_text(canvas, font, 5, 5, 24.0, 0, 0, 0, 255, text.as_ptr());
+        assert!(matches!(result, ImageErrorCode::Success));
+
+        let changed = with_image(canvas, |img| {
+            let buf = img.to_rgba8();
+            buf.pixels().any(|p| *p != image::Rgba([255, 255, 255, 255]))
+        })
+        .unwrap();
+        assert!(changed, "drawing text must change at least one pixel");
+
+        pixer_font_free(font);
+        pixer_free(canvas);
+    }
+
+    #[test]
+    fn draw_text_rejects_non_finite_or_non_positive_size() {
+        let canvas = pixer_canvas_new(10, 10, 255, 255, 255, 255);
+        let font = test_font();
+        let text = CString::new("x").unwrap();
+
+        for size in [0.0f32, -1.0, f32::NAN, f32::INFINITY] {
+            let result = pixer_draw_text(canvas, font, 0, 0, size, 0, 0, 0, 255, text.as_ptr());
+            assert!(matches!(result, ImageErrorCode::InvalidParameter), "size={size}");
+        }
+
+        pixer_font_free(font);
+        pixer_free(canvas);
+    }
+
+    #[test]
+    fn measure_text_width_grows_with_more_characters() {
+        let font = test_font();
+        let short = CString::new("a").unwrap();
+        let long = CString::new("abcdefgh").unwrap();
+
+        let short_width = pixer_measure_text_width(font, 24.0, short.as_ptr());
+        let long_width = pixer_measure_text_width(font, 24.0, long.as_ptr());
+
+        assert!(short_width > 0.0);
+        assert!(long_width > short_width);
+
+        pixer_font_free(font);
+    }
+
+    #[test]
+    fn measure_text_width_empty_or_null_font_is_zero() {
+        let empty = CString::new("").unwrap();
+        let font = test_font();
+        assert_eq!(pixer_measure_text_width(font, 24.0, empty.as_ptr()), 0.0);
+        assert_eq!(
+            pixer_measure_text_width(std::ptr::null(), 24.0, empty.as_ptr()),
+            0.0
+        );
+        pixer_font_free(font);
     }
 }

@@ -19,3 +19,4 @@ export 'src/filter_type.dart';
 export 'src/image_format.dart';
 export 'src/image_metadata.dart';
 export 'src/pixer_encoder.dart';
+export 'src/pixer_font.dart';
