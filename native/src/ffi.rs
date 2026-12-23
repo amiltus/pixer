@@ -1248,8 +1248,21 @@ fn with_image_mut<R>(handle: *mut ImageHandle, f: impl FnOnce(&mut DynamicImage)
 /// because `imageproc`'s drawing functions require a concrete `RgbaImage`,
 /// not the enum-dispatched `DynamicImage`, and because draws must survive
 /// regardless of the canvas's original color type.
+///
+/// Takes `img`'s buffer by value rather than calling `img.to_rgba8()`
+/// directly: `to_rgba8()` always allocates a fresh buffer and copies into
+/// it, even when `img` is already `ImageRgba8` - which it is for every
+/// canvas built by `pixer_canvas_new` and every subsequent draw call on it,
+/// since this function always writes `ImageRgba8` back. Compositing many
+/// rects/text runs onto one canvas (this API's whole reason to mutate in
+/// place rather than clone-per-op, see the section doc comment above)
+/// would otherwise still pay a full-canvas clone on every single call.
 fn draw_on_rgba(img: &mut DynamicImage, f: impl FnOnce(&mut image::RgbaImage)) {
-    let mut buf = img.to_rgba8();
+    let placeholder = DynamicImage::ImageRgba8(image::RgbaImage::new(0, 0));
+    let mut buf = match std::mem::replace(img, placeholder) {
+        DynamicImage::ImageRgba8(buf) => buf,
+        other => other.to_rgba8(),
+    };
     f(&mut buf);
     *img = DynamicImage::ImageRgba8(buf);
 }
