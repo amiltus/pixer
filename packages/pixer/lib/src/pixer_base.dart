@@ -47,6 +47,9 @@ final class Pixer implements ffi.Finalizable {
     ).cast(),
   );
 
+  /// Larger values would be silently truncated to 32 bits by FFI.
+  static const _maxDimension = 0x7fffffff;
+
   final ffi.Pointer<ImageHandle> _handle;
   bool _isDisposed = false;
   PixerMetadata? _cachedMetadata;
@@ -162,7 +165,8 @@ final class Pixer implements ffi.Finalizable {
   /// building block for rendering something that isn't already an image
   /// (e.g. a spreadsheet-grid preview) rather than transforming one that is.
   ///
-  /// Throws [InvalidDimensionsException] if `width` or `height` is `<= 0`.
+  /// Throws [InvalidDimensionsException] if `width` or `height` is `<= 0`, or
+  /// if the canvas would need more than 512 MiB.
   factory Pixer.canvas(
     int width,
     int height, {
@@ -171,11 +175,17 @@ final class Pixer implements ffi.Finalizable {
     int b = 255,
     int a = 255,
   }) {
-    if (width <= 0 || height <= 0) {
-      throw InvalidDimensionsException('width and height must be > 0');
+    if (width <= 0 ||
+        height <= 0 ||
+        width > _maxDimension ||
+        height > _maxDimension) {
+      throw InvalidDimensionsException('width and height are out of range');
     }
     final handle = pixer_canvas_new(width, height, r, g, b, a);
-    return _fromNativeHandle(handle, 'canvas');
+    if (handle == ffi.nullptr) {
+      throw InvalidDimensionsException('canvas ${width}x$height is too large');
+    }
+    return Pixer._(handle);
   }
 
   /// Loads an image from a file path, decoding at the smallest resolution
@@ -274,9 +284,12 @@ final class Pixer implements ffi.Finalizable {
   }
 
   static void _validateTargetDimensions(int targetWidth, int targetHeight) {
-    if (targetWidth <= 0 || targetHeight <= 0) {
+    if (targetWidth <= 0 ||
+        targetHeight <= 0 ||
+        targetWidth > _maxDimension ||
+        targetHeight > _maxDimension) {
       throw InvalidDimensionsException(
-          'targetWidth and targetHeight must be > 0');
+          'targetWidth and targetHeight are out of range');
     }
   }
 
@@ -493,10 +506,16 @@ final class Pixer implements ffi.Finalizable {
   }) {
     _checkDisposed();
     _validateDimensions(width, height);
+    if (width > _maxDimension || height > _maxDimension) {
+      throw InvalidDimensionsException('width and height are out of range');
+    }
     final handle = preserveAspectRatio
         ? pixer_resize(_handle, width, height, filter.value)
         : pixer_resize_exact(_handle, width, height, filter.value);
-    return _fromNativeHandle(handle, 'resize');
+    if (handle == ffi.nullptr) {
+      throw InvalidDimensionsException('resized image would be too large');
+    }
+    return Pixer._(handle);
   }
 
   /// Crops the image to the specified rectangle
