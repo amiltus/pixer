@@ -192,6 +192,11 @@ void pixer_free_buffer(uint8_t *ptr, uintptr_t len);
 uint32_t pixer_abi_version(void);
 
 /**
+ * Size in bytes of the image's pixel buffer, or 0 for a null handle.
+ */
+uintptr_t pixer_image_byte_length(const struct ImageHandle *handle);
+
+/**
  * Free an image handle
  */
 void pixer_free(struct ImageHandle *handle);

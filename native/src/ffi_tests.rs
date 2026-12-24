@@ -414,6 +414,28 @@ fn grayscale_keeps_alpha_and_bit_depth() {
     assert_eq!(out.color(), image::ColorType::L16);
 }
 
+#[test]
+fn extreme_brightness_saturates() {
+    let image = flat(2, 2, [100, 100, 100, 255]);
+    for (value, expected) in [(i32::MAX, 255), (i32::MIN, 0)] {
+        let out = apply(&image, |s| pixer_brighten(s, value));
+        assert_eq!(out.to_rgba8().get_pixel(0, 0)[0], expected);
+    }
+}
+
+#[test]
+fn byte_length_counts_bit_depth() {
+    for (image, expected) in [
+        (DynamicImage::new_rgb8(3, 5), 45),
+        (DynamicImage::new_rgba16(3, 5), 120),
+    ] {
+        let handle = into_handle(image);
+        assert_eq!(pixer_image_byte_length(handle), expected);
+        pixer_free(handle);
+    }
+    assert_eq!(pixer_image_byte_length(std::ptr::null()), 0);
+}
+
 // ---------------------------------------------------------------- encoding
 
 #[test]

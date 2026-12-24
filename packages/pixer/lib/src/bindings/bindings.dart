@@ -24,6 +24,10 @@ external void pixer_free_buffer(ffi.Pointer<ffi.Uint8> ptr, int len);
 @ffi.Native<ffi.Uint32 Function()>(isLeaf: true)
 external int pixer_abi_version();
 
+/// Size in bytes of the image's pixel buffer, or 0 for a null handle.
+@ffi.Native<ffi.UintPtr Function(ffi.Pointer<ImageHandle>)>(isLeaf: true)
+external int pixer_image_byte_length(ffi.Pointer<ImageHandle> handle);
+
 /// Free an image handle
 @ffi.Native<ffi.Void Function(ffi.Pointer<ImageHandle>)>(isLeaf: true)
 external void pixer_free(ffi.Pointer<ImageHandle> handle);

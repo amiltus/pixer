@@ -37,7 +37,7 @@ final class Pixer implements ffi.Finalizable {
       this,
       _handle.cast(),
       detach: this,
-      externalSize: _estimateExternalSize(_handle),
+      externalSize: pixer_image_byte_length(_handle),
     );
   }
 
@@ -54,26 +54,6 @@ final class Pixer implements ffi.Finalizable {
   final ffi.Pointer<ImageHandle> _handle;
   bool _isDisposed = false;
   PixerMetadata? _cachedMetadata;
-
-  static int _estimateExternalSize(ffi.Pointer<ImageHandle> handle) {
-    final metadataPtr =
-        malloc.allocate<ImageMetadata>(ffi.sizeOf<ImageMetadata>());
-    try {
-      final errorCode = pixer_get_metadata(handle, metadataPtr);
-      if (errorCode != 0) return 0;
-
-      final metadata = PixerMetadata.fromNative(metadataPtr);
-      final bytesPerPixel = switch (metadata.colorType) {
-        ColorType.luminance => 1,
-        ColorType.luminanceAlpha => 2,
-        ColorType.rgb => 3,
-        ColorType.rgba => 4,
-      };
-      return metadata.width * metadata.height * bytesPerPixel;
-    } finally {
-      malloc.free(metadataPtr);
-    }
-  }
 
   /// Whether the native resources have been disposed.
   bool get isDisposed => _isDisposed;
@@ -609,7 +589,8 @@ final class Pixer implements ffi.Finalizable {
   /// Returns a new [Pixer] instance. The original is not modified.
   Pixer brightness(int value) {
     _checkDisposed();
-    final handle = pixer_brighten(_handle, value);
+    // FFI would silently truncate a larger value to 32 bits.
+    final handle = pixer_brighten(_handle, value.clamp(-65535, 65535));
     return _fromNativeHandle(handle, 'brightness');
   }
 

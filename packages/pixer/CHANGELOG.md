@@ -11,6 +11,8 @@
 - **Changed:** Downloaded binaries are now verified with SHA-256 instead of MD5.
 - **Fixed:** `grayscale` keeps transparency and bit depth. A color image with alpha now becomes `luminanceAlpha` instead of `luminance`.
 - **Added:** The native library's version is checked before first use; an outdated binary throws a `StateError` saying so.
+- **Fixed:** Very large `brightness` values saturate instead of overflowing or wrapping.
+- **Fixed:** The memory reported to Dart's garbage collector accounts for 16-bit and floating-point pixels.
 - **Fixed:** `drawHollowRect` with a very large size no longer takes seconds.
 - **Fixed:** The image format of a file is detected from its content, so a PNG named `.jpg` loads.
 - **Fixed:** Scaled PNG decode now covers the target in both dimensions, no longer overflows on very large downscales, no longer bleeds the color of transparent pixels into edges, and keeps `tRNS` transparency. The intermediate image it returns is a different size than before.

@@ -599,11 +599,19 @@ fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 /// Version of the C API. Increment whenever an export is added or changed, so
 /// an outdated binary is reported as such rather than failing on first use of
 /// whatever it lacks. Must match `pixerAbiVersion` in Dart.
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// Size in bytes of the image's pixel buffer, or 0 for a null handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_image_byte_length(handle: *const ImageHandle) -> usize {
+    guard(0, || {
+        with_image(handle, |img| img.as_bytes().len()).unwrap_or(0)
+    })
 }
 
 /// Free a string allocated by Rust
@@ -1618,6 +1626,8 @@ pub extern "C" fn pixer_blur(handle: *const ImageHandle, sigma: f32) -> *mut Ima
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_brighten(handle: *const ImageHandle, value: i32) -> *mut ImageHandle {
     guard(std::ptr::null_mut(), || {
+        // Beyond this every channel saturates, and `image` would overflow adding it.
+        let value = value.clamp(-65535, 65535);
         with_image(handle, |img| into_handle(img.brighten(value))).unwrap_or(std::ptr::null_mut())
     })
 }

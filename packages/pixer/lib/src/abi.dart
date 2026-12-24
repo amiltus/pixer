@@ -1,7 +1,7 @@
 import 'bindings/bindings.dart';
 
 /// Must match `ABI_VERSION` in the Rust library.
-const pixerAbiVersion = 1;
+const pixerAbiVersion = 2;
 
 /// Throws a [StateError] unless the loaded native library matches this package.
 /// Checked once; call before any other native function.

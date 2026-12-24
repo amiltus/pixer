@@ -127,6 +127,18 @@ void main() {
     });
   });
 
+  test('very large brightness saturates instead of wrapping', () {
+    final canvas = Pixer.canvas(2, 2, r: 100, g: 100, b: 100);
+    final white = Pixer.canvas(2, 2, r: 255, g: 255, b: 255);
+    // Truncated to 32 bits this would be 0 and change nothing.
+    final brightened = canvas.brightness(0x100000000);
+    addTearDown(canvas.dispose);
+    addTearDown(white.dispose);
+    addTearDown(brightened.dispose);
+    expect(brightened.encode(const PixerPngEncoder()),
+        white.encode(const PixerPngEncoder()));
+  });
+
   group('encoding', () {
     test('a grayscale image encodes to every format', () {
       final canvas = Pixer.canvas(16, 16);
