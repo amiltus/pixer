@@ -1,9 +1,12 @@
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
-    codecs::jpeg::JpegEncoder, imageops::FilterType, metadata::Orientation,
+    ExtendedColorType, ImageBuffer, Pixel, codecs::gif::GifEncoder, imageops::FilterType,
+    metadata::Orientation,
 };
+use fast_image_resize as fir;
+use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 use libwebp_sys::{VP8StatusCode, WEBP_CSP_MODE, WebPDecode, WebPFreeDecBuffer, WebPGetFeatures};
-use turbojpeg::{Decompressor, Image as TjImage, PixelFormat, ScalingFactor};
+use turbojpeg::{Compressor, Decompressor, Image as TjImage, PixelFormat, ScalingFactor, Subsamp};
 use std::{
     borrow::Cow,
     ffi::{CStr, CString},
@@ -99,6 +102,17 @@ pub enum FilterTypeEnum {
 }
 
 impl FilterTypeEnum {
+    fn to_resize_alg(self) -> fir::ResizeAlg {
+        use fir::FilterType as F;
+        match self {
+            Self::Nearest => fir::ResizeAlg::Nearest,
+            Self::Triangle => fir::ResizeAlg::Convolution(F::Bilinear),
+            Self::CatmullRom => fir::ResizeAlg::Convolution(F::CatmullRom),
+            Self::Gaussian => fir::ResizeAlg::Convolution(F::Gaussian),
+            Self::Lanczos3 => fir::ResizeAlg::Convolution(F::Lanczos3),
+        }
+    }
+
     fn to_filter_type(self) -> FilterType {
         match self {
             Self::Nearest => FilterType::Nearest,
@@ -247,14 +261,105 @@ fn resize_fits(source_width: u32, width: u64, height: u64, bytes_per_pixel: u64)
         && fits_in_memory(source_width.into(), height, 16)
 }
 
-/// Decodes under the default memory limits, then rotates or flips the pixels
-/// upright according to the EXIF orientation.
+/// Converts pixels tagged with a color profile (Display P3 phone photos, say)
+/// to sRGB. Profiles are not carried through to encoded output, so without this
+/// wide-gamut colors come out washed out. Only 8-bit RGB(A) is converted; a
+/// profile that cannot be used is ignored rather than failing the load.
+fn convert_to_srgb(image: &mut DynamicImage, icc: Option<&[u8]>) {
+    let Some(source) = icc.and_then(|icc| ColorProfile::new_from_slice(icc).ok()) else {
+        return;
+    };
+    if source.color_space != DataColorSpace::Rgb {
+        return;
+    }
+    let (layout, pixels): (Layout, &mut [u8]) = match image {
+        DynamicImage::ImageRgb8(buffer) => (Layout::Rgb, buffer),
+        DynamicImage::ImageRgba8(buffer) => (Layout::Rgba, buffer),
+        _ => return,
+    };
+    let Ok(transform) = source.create_transform_8bit(
+        layout,
+        &ColorProfile::new_srgb(),
+        layout,
+        TransformOptions::default(),
+    ) else {
+        return;
+    };
+    let mut converted = vec![0u8; pixels.len()];
+    if transform.transform(pixels, &mut converted).is_ok() {
+        pixels.copy_from_slice(&converted);
+    }
+}
+
+/// The parts of an image's header that change how its pixels must be read.
+fn read_tags(bytes: &[u8]) -> (Orientation, Option<Vec<u8>>) {
+    let decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_decoder().ok());
+    let Some(mut decoder) = decoder else {
+        return (Orientation::NoTransforms, None);
+    };
+    // Malformed metadata must not make otherwise valid pixels unreadable.
+    let icc = decoder.icc_profile().ok().flatten();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    (orientation, icc)
+}
+
+/// Resizes 8-bit images with SIMD, premultiplying alpha so transparent pixels
+/// do not tint edges; other layouts use the `image` crate.
+fn resize_to(img: &DynamicImage, width: u32, height: u32, filter: FilterTypeEnum) -> DynamicImage {
+    use fir::pixels::{U8, U8x2, U8x3, U8x4};
+    let options = fir::ResizeOptions::new().resize_alg(filter.to_resize_alg());
+    let resized = match img {
+        DynamicImage::ImageLuma8(b) => {
+            resize_buffer::<_, U8>(b, width, height, &options).map(DynamicImage::ImageLuma8)
+        }
+        DynamicImage::ImageLumaA8(b) => {
+            resize_buffer::<_, U8x2>(b, width, height, &options).map(DynamicImage::ImageLumaA8)
+        }
+        DynamicImage::ImageRgb8(b) => {
+            resize_buffer::<_, U8x3>(b, width, height, &options).map(DynamicImage::ImageRgb8)
+        }
+        DynamicImage::ImageRgba8(b) => {
+            resize_buffer::<_, U8x4>(b, width, height, &options).map(DynamicImage::ImageRgba8)
+        }
+        _ => None,
+    };
+    resized.unwrap_or_else(|| img.resize_exact(width, height, filter.to_filter_type()))
+}
+
+fn resize_buffer<Px, P>(
+    source: &ImageBuffer<Px, Vec<u8>>,
+    width: u32,
+    height: u32,
+    options: &fir::ResizeOptions,
+) -> Option<ImageBuffer<Px, Vec<u8>>>
+where
+    Px: Pixel<Subpixel = u8>,
+    P: fir::PixelTrait,
+{
+    let view =
+        fir::images::TypedImageRef::<P>::from_buffer(source.width(), source.height(), source)
+            .ok()?;
+    let mut resized = ImageBuffer::new(width, height);
+    let mut target =
+        fir::images::TypedImage::<P>::from_buffer(width, height, &mut resized).ok()?;
+    fir::Resizer::new()
+        .resize_typed(&view, &mut target, options)
+        .ok()?;
+    Some(resized)
+}
+
+/// Decodes under the default memory limits, converts to sRGB, then rotates or
+/// flips the pixels upright according to the EXIF orientation.
 fn decode_upright<R: BufRead + Seek>(reader: ImageReader<R>) -> Result<DynamicImage, ImageError> {
     let mut decoder = reader.into_decoder()?;
     Limits::default().reserve(decoder.total_bytes())?;
-    // Malformed EXIF must not make otherwise valid pixels unreadable.
+    let icc = decoder.icc_profile().ok().flatten();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder)?;
+    convert_to_srgb(&mut image, icc.as_deref());
     image.apply_orientation(orientation);
     Ok(image)
 }
@@ -262,10 +367,31 @@ fn decode_upright<R: BufRead + Seek>(reader: ImageReader<R>) -> Result<DynamicIm
 /// Opens an image file, identifying its format from the content and falling
 /// back to the extension only when the content is not recognised.
 fn open_upright(path: &str) -> Result<DynamicImage, ImageError> {
-    decode_upright(ImageReader::open(Path::new(path))?.with_guessed_format()?)
+    let reader = ImageReader::open(Path::new(path))?.with_guessed_format()?;
+    // WebP goes through libwebp, which needs the whole file in memory.
+    if reader.format() == Some(ImageFormat::WebP) && is_bounded_file(path) {
+        return load_upright(&std::fs::read(path)?);
+    }
+    decode_upright(reader)
+}
+
+/// Whether `path` can safely be read whole: a device never ends, and a huge
+/// file would exhaust memory.
+fn is_bounded_file(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE_BYTES)
 }
 
 fn load_upright(bytes: &[u8]) -> Result<DynamicImage, ImageError> {
+    // libwebp decodes much faster than the `image` crate. It declines
+    // animations and damaged files, which then take the general path.
+    if is_webp_magic(bytes)
+        && let Some(mut image) = decode_webp(bytes, None)
+    {
+        let (orientation, icc) = read_tags(bytes);
+        convert_to_srgb(&mut image, icc.as_deref());
+        image.apply_orientation(orientation);
+        return Ok(image);
+    }
     decode_upright(ImageReader::new(Cursor::new(bytes)).with_guessed_format()?)
 }
 
@@ -307,10 +433,56 @@ fn read_metadata_from_reader<R: BufRead + Seek>(
     })
 }
 
-fn write_to_jpeg_with_quality(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, ImageError> {
-    let mut buffer = Vec::new();
-    img.write_with_encoder(JpegEncoder::new_with_quality(&mut buffer, quality))?;
-    Ok(buffer)
+/// Encodes JPEG with libjpeg-turbo, several times faster than the `image`
+/// crate, keeping its full-resolution chroma. Alpha is dropped.
+fn write_to_jpeg_with_quality(
+    img: &DynamicImage,
+    quality: u8,
+) -> Result<Vec<u8>, ImageErrorCode> {
+    let (width, height) = (img.width() as usize, img.height() as usize);
+    let (pixels, format, subsamp): (Cow<'_, [u8]>, _, _) = match img {
+        DynamicImage::ImageLuma8(b) => (b.as_raw().into(), PixelFormat::GRAY, Subsamp::Gray),
+        DynamicImage::ImageRgb8(b) => (b.as_raw().into(), PixelFormat::RGB, Subsamp::None),
+        _ if !img.color().has_color() => {
+            (img.to_luma8().into_raw().into(), PixelFormat::GRAY, Subsamp::Gray)
+        }
+        _ => (img.to_rgb8().into_raw().into(), PixelFormat::RGB, Subsamp::None),
+    };
+    let encode = || -> turbojpeg::Result<Vec<u8>> {
+        let mut compressor = Compressor::new()?;
+        compressor.set_quality(quality.into())?;
+        compressor.set_subsamp(subsamp)?;
+        compressor.compress_to_vec(TjImage {
+            pixels: &pixels[..],
+            width,
+            pitch: width * format.size(),
+            height,
+            format,
+        })
+    };
+    encode().map_err(|_| ImageErrorCode::EncodingError)
+}
+
+/// Encodes to `format` with that format's default settings.
+fn encode_to(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, ImageErrorCode> {
+    if format == ImageFormat::Jpeg {
+        return write_to_jpeg_with_quality(img, 75);
+    }
+    let img = encodable(img, format);
+    let mut out = Cursor::new(Vec::new());
+    if format == ImageFormat::Gif {
+        // Speed 1, the default, is some 10x slower for a barely visible gain.
+        let color = match img.color() {
+            image::ColorType::Rgb8 => ExtendedColorType::Rgb8,
+            _ => ExtendedColorType::Rgba8,
+        };
+        GifEncoder::new_with_speed(&mut out, 10)
+            .encode(img.as_bytes(), img.width(), img.height(), color)
+            .map_err(|e| error_to_code(&e))?;
+    } else {
+        img.write_to(&mut out, format).map_err(|e| error_to_code(&e))?;
+    }
+    Ok(out.into_inner())
 }
 
 /// Encodes `img` as *lossy* WebP via libwebp's own one-shot encoder
@@ -394,7 +566,10 @@ fn encodable(img: &DynamicImage, format: ImageFormat) -> Cow<'_, DynamicImage> {
         } else {
             DynamicImage::ImageRgb8(img.to_rgb8())
         }),
-        ImageFormat::Ico if float => Cow::Owned(DynamicImage::ImageRgba8(img.to_rgba8())),
+        // Readers require the PNG inside an ICO to be 8-bit RGBA.
+        ImageFormat::Ico if color != C::Rgba8 => {
+            Cow::Owned(DynamicImage::ImageRgba8(img.to_rgba8()))
+        }
         ImageFormat::Png if float => Cow::Owned(if color.has_alpha() {
             DynamicImage::ImageRgba16(img.to_rgba16())
         } else {
@@ -833,6 +1008,11 @@ fn try_decode_scaled_png<R: std::io::BufRead + std::io::Seek>(
 /// internal allocator state since the buffer isn't necessarily a bare
 /// `malloc` region.
 fn try_decode_scaled_webp(bytes: &[u8], target_width: u32, target_height: u32) -> Option<DynamicImage> {
+    decode_webp(bytes, Some((target_width, target_height)))
+}
+
+/// Decodes a still WebP, scaled down to cover `target` when one is given.
+fn decode_webp(bytes: &[u8], target: Option<(u32, u32)>) -> Option<DynamicImage> {
     unsafe {
         let mut config = libwebp_sys::WebPDecoderConfig::new().ok()?;
 
@@ -846,30 +1026,32 @@ fn try_decode_scaled_webp(bytes: &[u8], target_width: u32, target_height: u32) -
         }
         let src_width = config.input.width as u32;
         let src_height = config.input.height as u32;
-        if src_width == 0 || src_height == 0 || target_width == 0 || target_height == 0 {
+        if src_width == 0 || src_height == 0 {
             return None;
         }
 
-        let needed = f64::min(
-            1.0,
-            f64::max(
-                target_width as f64 / src_width as f64,
-                target_height as f64 / src_height as f64,
-            ),
-        );
-        if needed >= 1.0 {
-            // Wouldn't shrink at all - let the general path handle it, same
-            // convention as try_decode_scaled_png's "barely shrinks" bail.
+        let (mut out_w, mut out_h) = (src_width, src_height);
+        if let Some((target_width, target_height)) = target {
+            if target_width == 0 || target_height == 0 {
+                return None;
+            }
+            let needed = f64::max(
+                f64::from(target_width) / f64::from(src_width),
+                f64::from(target_height) / f64::from(src_height),
+            );
+            if needed >= 1.0 {
+                // Wouldn't shrink at all - the full decode handles it.
+                return None;
+            }
+            out_w = ((f64::from(src_width) * needed).round() as u32).max(1);
+            out_h = ((f64::from(src_height) * needed).round() as u32).max(1);
+            config.options.use_scaling = 1;
+            config.options.scaled_width = out_w as i32;
+            config.options.scaled_height = out_h as i32;
+        }
+        if !fits_in_memory(out_w.into(), out_h.into(), 4) {
             return None;
         }
-        let scaled_w = ((src_width as f64 * needed).round() as i32).max(1);
-        let scaled_h = ((src_height as f64 * needed).round() as i32).max(1);
-        if !fits_in_memory(scaled_w as u64, scaled_h as u64, 4) {
-            return None;
-        }
-        config.options.use_scaling = 1;
-        config.options.scaled_width = scaled_w;
-        config.options.scaled_height = scaled_h;
 
         let has_alpha = config.input.has_alpha != 0;
         config.output.colorspace = if has_alpha {
@@ -926,12 +1108,7 @@ pub fn try_decode_scaled(bytes: &[u8], target_width: u32, target_height: u32) ->
     if !(is_jpeg_magic(bytes) || is_png_magic(bytes) || is_webp_magic(bytes)) {
         return None;
     }
-    let orientation = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|reader| reader.into_decoder().ok())
-        .and_then(|mut decoder| decoder.orientation().ok())
-        .unwrap_or(Orientation::NoTransforms);
+    let (orientation, icc) = read_tags(bytes);
     // The target describes the upright image; the decoders below see the
     // stored one.
     let (target_width, target_height) = if swaps_axes(orientation) {
@@ -947,6 +1124,7 @@ pub fn try_decode_scaled(bytes: &[u8], target_width: u32, target_height: u32) ->
     } else {
         try_decode_scaled_webp(bytes, target_width, target_height)
     }?;
+    convert_to_srgb(&mut image, icc.as_deref());
     image.apply_orientation(orientation);
     Some(image)
 }
@@ -1012,11 +1190,8 @@ pub extern "C" fn pixer_load_scaled_from_file_with_error(
             }
         };
 
-        // Only regular files of a bounded size are read whole: a device never
-        // ends, and a huge file would exhaust memory.
-        let readable = std::fs::metadata(&path_str)
-            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE_BYTES);
-        if let Some(bytes) = readable.then(|| std::fs::read(&path_str).ok()).flatten() {
+        let bytes = is_bounded_file(&path_str).then(|| std::fs::read(&path_str).ok());
+        if let Some(bytes) = bytes.flatten() {
             if let Some(img) = try_decode_scaled(&bytes, target_width, target_height) {
                 set_error(out_error, ImageErrorCode::Success);
                 return into_handle(img);
@@ -1118,16 +1293,13 @@ pub extern "C" fn pixer_save(handle: *const ImageHandle, path: *const c_char) ->
         }
 
         with_image(handle, |img| {
-            match cstr_to_str(path).and_then(|p| {
+            let saved = cstr_to_str(path).and_then(|p| {
                 let path = Path::new(&p);
-                let img = match ImageFormat::from_path(path) {
-                    Ok(format) => encodable(img, format),
-                    Err(_) => Cow::Borrowed(img),
-                };
-                img.save(path).map_err(|e| error_to_code(&e))
-            })
-            {
-                Ok(_) => ImageErrorCode::Success,
+                let format = ImageFormat::from_path(path).map_err(|e| error_to_code(&e))?;
+                std::fs::write(path, encode_to(img, format)?).map_err(|_| ImageErrorCode::IoError)
+            });
+            match saved {
+                Ok(()) => ImageErrorCode::Success,
                 Err(code) => code,
             }
         })
@@ -1149,20 +1321,12 @@ pub extern "C" fn pixer_write_to(
             return ImageErrorCode::InvalidPointer;
         }
 
-        with_image(handle, |img| {
-            match {
-                let mut cursor = std::io::Cursor::new(Vec::new());
-                let format = format.to_image_format();
-                encodable(img, format)
-                    .write_to(&mut cursor, format)
-                    .map(|_| cursor.into_inner())
-            } {
-                Ok(buffer) => {
-                    buffer_output(buffer, out_data, out_len);
-                    ImageErrorCode::Success
-                }
-                Err(e) => error_to_code(&e),
+        with_image(handle, |img| match encode_to(img, format.to_image_format()) {
+            Ok(buffer) => {
+                buffer_output(buffer, out_data, out_len);
+                ImageErrorCode::Success
             }
+            Err(code) => code,
         })
         .unwrap_or(ImageErrorCode::InvalidPointer)
     })
@@ -1196,7 +1360,7 @@ pub extern "C" fn pixer_write_to_with_quality(
                     buffer_output(buffer, out_data, out_len);
                     ImageErrorCode::Success
                 }
-                Err(e) => error_to_code(&e),
+                Err(code) => code,
             }
         })
         .unwrap_or(ImageErrorCode::InvalidPointer)
@@ -1304,7 +1468,12 @@ pub extern "C" fn pixer_resize(
             if !resize_fits(img.width(), new_width, new_height, pixel) {
                 return std::ptr::null_mut();
             }
-            into_handle(img.resize(width, height, filter.to_filter_type()))
+            let (new_width, new_height) = (new_width as u32, new_height as u32);
+            into_handle(if (new_width, new_height) == (img.width(), img.height()) {
+                img.clone()
+            } else {
+                resize_to(img, new_width, new_height, filter)
+            })
         })
         .unwrap_or(std::ptr::null_mut())
     })
@@ -1330,7 +1499,7 @@ pub extern "C" fn pixer_resize_exact(
             if !resize_fits(img.width(), width.into(), height.into(), pixel) {
                 return std::ptr::null_mut();
             }
-            into_handle(img.resize_exact(width, height, filter.to_filter_type()))
+            into_handle(resize_to(img, width, height, filter))
         })
         .unwrap_or(std::ptr::null_mut())
     })
@@ -1863,7 +2032,6 @@ pub extern "C" fn pixer_measure_text_width(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Pixel as _;
 
     /// Encodes a synthetic PNG with an arbitrary color type/bit depth/
     /// interlacing combination, for exercising `try_decode_scaled_png`'s
@@ -2689,3 +2857,7 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "ffi_tests.rs"]
+mod behaviour;

@@ -5,6 +5,9 @@
 - **Fixed:** Requests needing more than 512 MiB of pixels (`Pixer.canvas`, `resize`, scaled loads) now fail with an exception instead of getting the process killed. `drawText` rejects sizes above 4096.
 - **Fixed:** Invalid or extreme input no longer terminates the process: native panics are returned as errors, `blur` accepts sigma from 0 to 1000, `drawText` accepts up to 4096 characters, and `resize` refuses sizes whose working buffer would not fit.
 - **Fixed:** Every pixel layout encodes to every format (grayscale to GIF previously failed, for example).
+- **Changed:** Images with an embedded color profile (Display P3 phone photos, for example) are converted to sRGB on load, so colors are no longer washed out after re-encoding.
+- **Changed:** Much faster `resize` (SIMD, with alpha premultiplied so transparent pixels no longer tint edges), JPEG encode, WebP decode and GIF encode. Pixel values differ slightly from earlier versions.
+- **Fixed:** ICO output of an image without transparency could not be read back.
 - **Fixed:** `drawHollowRect` with a very large size no longer takes seconds.
 - **Fixed:** The image format of a file is detected from its content, so a PNG named `.jpg` loads.
 - **Fixed:** Scaled PNG decode now covers the target in both dimensions, no longer overflows on very large downscales, no longer bleeds the color of transparent pixels into edges, and keeps `tRNS` transparency. The intermediate image it returns is a different size than before.
