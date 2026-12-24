@@ -1249,6 +1249,16 @@ fn with_image_mut<R>(handle: *mut ImageHandle, f: impl FnOnce(&mut DynamicImage)
 /// not the enum-dispatched `DynamicImage`, and because draws must survive
 /// regardless of the canvas's original color type.
 ///
+/// `RgbaImage`'s own `GenericImage` impl makes `Canvas::draw_pixel` a flat
+/// overwrite, not an alpha blend - callers that need the `a` channel to
+/// actually blend with what's underneath should use
+/// `draw_on_rgba_blended` instead. This plain variant exists for
+/// `pixer_draw_text`: `imageproc::drawing::draw_text_mut` already does its
+/// own per-glyph blending internally (combining each glyph's
+/// anti-aliasing coverage with its color's alpha) before calling
+/// `Canvas::draw_pixel` with the already-blended result, so an
+/// alpha-blending canvas underneath it would double-blend every edge pixel.
+///
 /// Takes `img`'s buffer by value rather than calling `img.to_rgba8()`
 /// directly: `to_rgba8()` always allocates a fresh buffer and copies into
 /// it, even when `img` is already `ImageRgba8` - which it is for every
@@ -1267,8 +1277,62 @@ fn draw_on_rgba(img: &mut DynamicImage, f: impl FnOnce(&mut image::RgbaImage)) {
     *img = DynamicImage::ImageRgba8(buf);
 }
 
+/// Like `draw_on_rgba`, but wraps the buffer in `imageproc::drawing::Blend`,
+/// whose `Canvas::draw_pixel` alpha-blends the incoming color with what's
+/// already there (`Pixel::blend`) instead of overwriting it outright.
+///
+/// `pixer_draw_filled_rect`/`pixer_draw_hollow_rect` use this -
+/// `imageproc::drawing::draw_filled_rect_mut`/`draw_hollow_rect_mut` call
+/// `Canvas::draw_pixel` with the raw input color and do no blending of
+/// their own, so without this wrapper the `a` channel would just become
+/// each painted pixel's new raw alpha, silently discarding whatever color
+/// was underneath rather than blending with it. See `draw_on_rgba`'s doc
+/// comment for why `pixer_draw_text` deliberately does NOT use this.
+fn draw_on_rgba_blended(
+    img: &mut DynamicImage,
+    f: impl FnOnce(&mut imageproc::drawing::Blend<image::RgbaImage>),
+) {
+    let placeholder = DynamicImage::ImageRgba8(image::RgbaImage::new(0, 0));
+    let buf = match std::mem::replace(img, placeholder) {
+        DynamicImage::ImageRgba8(buf) => buf,
+        other => other.to_rgba8(),
+    };
+    let mut blend = imageproc::drawing::Blend(buf);
+    f(&mut blend);
+    *img = DynamicImage::ImageRgba8(blend.0);
+}
+
+/// Builds a `Rect` for a draw call, or `None` if it can't be represented
+/// safely.
+///
+/// `imageproc::rect::Rect::right()`/`bottom()` compute
+/// `i32::try_from(self.width).unwrap()` (same for height) and then add that
+/// to `left`/`top` - the first `unwrap()` panics outright for any
+/// width/height above `i32::MAX`, and even when it doesn't, the follow-up
+/// addition can itself overflow `i32` if `x`/`y` is large. Since this crate
+/// has no `catch_unwind` anywhere, either panic would unwind across the
+/// `extern "C"` boundary and abort the whole host process rather than
+/// surface as a catchable error - so every caller-controlled rect must be
+/// validated here before it's ever constructed, rather than relying on
+/// `imageproc` to reject it.
+fn checked_rect(x: i32, y: i32, width: u32, height: u32) -> Option<imageproc::rect::Rect> {
+    if width > i32::MAX as u32 || height > i32::MAX as u32 {
+        return None;
+    }
+    let right = (x as i64).checked_add(width as i64)?.checked_sub(1)?;
+    let bottom = (y as i64).checked_add(height as i64)?.checked_sub(1)?;
+    if !(i32::MIN as i64..=i32::MAX as i64).contains(&right)
+        || !(i32::MIN as i64..=i32::MAX as i64).contains(&bottom)
+    {
+        return None;
+    }
+    Some(imageproc::rect::Rect::at(x, y).of_size(width, height))
+}
+
 /// Create a blank canvas of `width` x `height`, filled with the given RGBA
-/// background color. Returns null if `width` or `height` is zero.
+/// background color. Returns null if `width` or `height` is zero or exceeds
+/// `i32::MAX` (the largest size any later draw call on this canvas could
+/// address without overflowing `imageproc::rect::Rect`'s `i32` bounds).
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_canvas_new(
     width: u32,
@@ -1278,7 +1342,7 @@ pub extern "C" fn pixer_canvas_new(
     b: u8,
     a: u8,
 ) -> *mut ImageHandle {
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
         return std::ptr::null_mut();
     }
 
@@ -1286,11 +1350,14 @@ pub extern "C" fn pixer_canvas_new(
     into_handle(DynamicImage::ImageRgba8(buf))
 }
 
-/// Draw a filled rectangle onto `handle` in place.
+/// Draw a filled rectangle onto `handle` in place. `a` alpha-blends with
+/// whatever's already there rather than overwriting it outright.
 ///
 /// `x`/`y` may be negative and the rect may extend past the canvas edge -
 /// `imageproc` clips to the canvas bounds. A zero `width` or `height` is a
-/// no-op, not an error.
+/// no-op, not an error. Returns `InvalidDimensions` if `width`/`height`/the
+/// rect's far edge can't be represented (see `checked_rect`), rather than
+/// risking a panic in `imageproc`.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_draw_filled_rect(
     handle: *mut ImageHandle,
@@ -1303,29 +1370,35 @@ pub extern "C" fn pixer_draw_filled_rect(
     b: u8,
     a: u8,
 ) -> ImageErrorCode {
+    if handle.is_null() {
+        return ImageErrorCode::InvalidPointer;
+    }
     if width == 0 || height == 0 {
         return ImageErrorCode::Success;
     }
+    let Some(rect) = checked_rect(x, y, width, height) else {
+        return ImageErrorCode::InvalidDimensions;
+    };
 
     with_image_mut(handle, |img| {
-        draw_on_rgba(img, |buf| {
-            imageproc::drawing::draw_filled_rect_mut(
-                buf,
-                imageproc::rect::Rect::at(x, y).of_size(width, height),
-                image::Rgba([r, g, b, a]),
-            );
+        draw_on_rgba_blended(img, |buf| {
+            imageproc::drawing::draw_filled_rect_mut(buf, rect, image::Rgba([r, g, b, a]));
         });
         ImageErrorCode::Success
     })
     .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
-/// Draw a 1px rectangle outline onto `handle` in place.
+/// Draw a 1px rectangle outline onto `handle` in place. `a` alpha-blends
+/// with whatever's already there rather than overwriting it outright.
 ///
 /// For a visually thicker border, call this (or `pixer_draw_filled_rect`
 /// with a thin strip) more than once at adjacent offsets - there's no
 /// `stroke_width` parameter here, matching `imageproc::drawing`'s own
-/// `draw_hollow_rect_mut`, which this wraps directly.
+/// `draw_hollow_rect_mut`, which this wraps directly. Returns
+/// `InvalidDimensions` if `width`/`height`/the rect's far edge can't be
+/// represented (see `checked_rect`), rather than risking a panic in
+/// `imageproc`.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_draw_hollow_rect(
     handle: *mut ImageHandle,
@@ -1338,17 +1411,19 @@ pub extern "C" fn pixer_draw_hollow_rect(
     b: u8,
     a: u8,
 ) -> ImageErrorCode {
+    if handle.is_null() {
+        return ImageErrorCode::InvalidPointer;
+    }
     if width == 0 || height == 0 {
         return ImageErrorCode::Success;
     }
+    let Some(rect) = checked_rect(x, y, width, height) else {
+        return ImageErrorCode::InvalidDimensions;
+    };
 
     with_image_mut(handle, |img| {
-        draw_on_rgba(img, |buf| {
-            imageproc::drawing::draw_hollow_rect_mut(
-                buf,
-                imageproc::rect::Rect::at(x, y).of_size(width, height),
-                image::Rgba([r, g, b, a]),
-            );
+        draw_on_rgba_blended(img, |buf| {
+            imageproc::drawing::draw_hollow_rect_mut(buf, rect, image::Rgba([r, g, b, a]));
         });
         ImageErrorCode::Success
     })
@@ -1362,9 +1437,14 @@ pub struct FontHandle {
 
 /// Load a font from in-memory TrueType/OpenType font file bytes.
 ///
-/// Returns null if the bytes are empty, don't parse as a font, or `len`
-/// doesn't match a readable region. The font data is copied, so the caller's
-/// buffer does not need to outlive the returned handle.
+/// Returns null if `data` is null, `len` is zero, or the bytes don't parse
+/// as a font. The font data is copied, so the caller's buffer does not need
+/// to outlive the returned handle.
+///
+/// # Safety
+/// `len` must be the exact length of the readable region starting at
+/// `data`; this function has no way to detect an overstated `len`; passing
+/// one reads out of bounds (undefined behavior), not a graceful null return.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_font_load_from_memory(data: *const u8, len: usize) -> *mut FontHandle {
     if data.is_null() || len == 0 {
@@ -1481,6 +1561,7 @@ pub extern "C" fn pixer_measure_text_width(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Pixel as _;
 
     /// Encodes a synthetic PNG with an arbitrary color type/bit depth/
     /// interlacing combination, for exercising `try_decode_scaled_png`'s
@@ -1898,6 +1979,13 @@ mod tests {
     }
 
     #[test]
+    fn canvas_new_rejects_dimensions_above_i32_max() {
+        let too_big = i32::MAX as u32 + 1;
+        assert!(pixer_canvas_new(too_big, 8, 0, 0, 0, 255).is_null());
+        assert!(pixer_canvas_new(8, too_big, 0, 0, 0, 255).is_null());
+    }
+
+    #[test]
     fn draw_filled_rect_paints_only_its_bounds() {
         let handle = pixer_canvas_new(10, 10, 255, 255, 255, 255);
         let result = pixer_draw_filled_rect(handle, 2, 2, 4, 4, 255, 0, 0, 255);
@@ -1931,6 +2019,41 @@ mod tests {
     }
 
     #[test]
+    fn draw_filled_rect_null_handle_with_zero_size_still_reports_invalid_pointer() {
+        // The zero-size no-op shortcut must not bypass the null-handle check.
+        let result = pixer_draw_filled_rect(std::ptr::null_mut(), 0, 0, 0, 0, 0, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::InvalidPointer));
+    }
+
+    #[test]
+    fn draw_filled_rect_rejects_oversized_dimensions_instead_of_panicking() {
+        let handle = pixer_canvas_new(4, 4, 255, 255, 255, 255);
+        let too_big = i32::MAX as u32 + 1;
+        let result = pixer_draw_filled_rect(handle, 0, 0, too_big, 4, 0, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::InvalidDimensions));
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn draw_filled_rect_blends_semi_transparent_color_with_background() {
+        let handle = pixer_canvas_new(4, 4, 0, 0, 255, 255); // opaque blue background
+        let result = pixer_draw_filled_rect(handle, 0, 0, 4, 4, 255, 0, 0, 128);
+        assert!(matches!(result, ImageErrorCode::Success));
+
+        let mut expected = image::Rgba([0, 0, 255, 255]);
+        expected.blend(&image::Rgba([255, 0, 0, 128]));
+        let actual = canvas_pixel(handle, 0, 0);
+        assert_eq!(actual, expected, "a=128 must blend with the blue background, not overwrite it");
+        assert_ne!(
+            actual,
+            image::Rgba([255, 0, 0, 128]),
+            "the raw drawn color must not land on the canvas unblended"
+        );
+
+        pixer_free(handle);
+    }
+
+    #[test]
     fn draw_hollow_rect_paints_border_not_interior() {
         let handle = pixer_canvas_new(10, 10, 255, 255, 255, 255);
         let result = pixer_draw_hollow_rect(handle, 2, 2, 5, 5, 0, 0, 255, 255);
@@ -1940,6 +2063,40 @@ mod tests {
         assert_eq!(canvas_pixel(handle, 2, 2), image::Rgba([0, 0, 255, 255]));
         // Interior pixel: untouched white.
         assert_eq!(canvas_pixel(handle, 4, 4), image::Rgba([255, 255, 255, 255]));
+
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn draw_hollow_rect_null_handle_with_zero_size_still_reports_invalid_pointer() {
+        let result = pixer_draw_hollow_rect(std::ptr::null_mut(), 0, 0, 0, 0, 0, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::InvalidPointer));
+    }
+
+    #[test]
+    fn draw_hollow_rect_rejects_oversized_dimensions_instead_of_panicking() {
+        let handle = pixer_canvas_new(4, 4, 255, 255, 255, 255);
+        let too_big = i32::MAX as u32 + 1;
+        let result = pixer_draw_hollow_rect(handle, 0, 0, 4, too_big, 0, 0, 0, 255);
+        assert!(matches!(result, ImageErrorCode::InvalidDimensions));
+        pixer_free(handle);
+    }
+
+    #[test]
+    fn draw_hollow_rect_blends_semi_transparent_color_with_background() {
+        let handle = pixer_canvas_new(10, 10, 0, 0, 255, 255); // opaque blue background
+        let result = pixer_draw_hollow_rect(handle, 2, 2, 5, 5, 255, 0, 0, 128);
+        assert!(matches!(result, ImageErrorCode::Success));
+
+        let mut expected = image::Rgba([0, 0, 255, 255]);
+        expected.blend(&image::Rgba([255, 0, 0, 128]));
+        // (4, 2) is the midpoint of the top edge, not a corner -
+        // `draw_hollow_rect_mut` draws each corner via two line segments
+        // that both pass through it, so a corner pixel gets blended twice
+        // (an imageproc characteristic, not this blend fix) and isn't a
+        // clean single-blend sample.
+        let actual = canvas_pixel(handle, 4, 2);
+        assert_eq!(actual, expected, "a=128 must blend with the blue background, not overwrite it");
 
         pixer_free(handle);
     }

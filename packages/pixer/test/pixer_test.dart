@@ -1105,6 +1105,84 @@ void main() {
       font.dispose();
     });
 
+    test('drawFilledRect blends a semi-transparent color with the background', () {
+      final canvas = Pixer.canvas(10, 10, r: 255, g: 255, b: 255);
+      canvas.drawFilledRect(x: 0, y: 0, width: 10, height: 10, r: 200, g: 0, b: 0, a: 128);
+
+      final decoded = img.decodePng(canvas.encode(const PixerPngEncoder()))!;
+      final pixel = decoded.getPixel(5, 5);
+      // A real alpha blend lands strictly between the background and the
+      // drawn color on every channel that differs between them - a flat
+      // overwrite would put the raw (200, 0, 0) on the canvas instead,
+      // leaving g/b at exactly 0.
+      expect(pixel.g, greaterThan(0));
+      expect(pixel.g, lessThan(255));
+      expect(pixel.b, greaterThan(0));
+      expect(pixel.b, lessThan(255));
+
+      canvas.dispose();
+    });
+
+    test('drawHollowRect blends a semi-transparent color with the background', () {
+      final canvas = Pixer.canvas(10, 10, r: 255, g: 255, b: 255);
+      canvas.drawHollowRect(x: 2, y: 2, width: 5, height: 5, r: 200, g: 0, b: 0, a: 128);
+
+      final decoded = img.decodePng(canvas.encode(const PixerPngEncoder()))!;
+      // (4, 2) is the midpoint of the top edge, not a corner - corners are
+      // drawn by two line segments each, so they blend twice and aren't a
+      // clean single-blend sample.
+      final pixel = decoded.getPixel(4, 2);
+      expect(pixel.g, greaterThan(0));
+      expect(pixel.g, lessThan(255));
+      expect(pixel.b, greaterThan(0));
+      expect(pixel.b, lessThan(255));
+
+      canvas.dispose();
+    });
+
+    test('drawFilledRect, drawHollowRect, and drawText reject out-of-range color channels', () {
+      final canvas = Pixer.canvas(10, 10);
+      final font = _loadTestFont();
+
+      for (final bad in [-1, 256]) {
+        expect(
+          () => canvas.drawFilledRect(x: 0, y: 0, width: 1, height: 1, r: bad, g: 0, b: 0),
+          throwsA(isA<InvalidParameterException>()),
+        );
+        expect(
+          () => canvas.drawHollowRect(x: 0, y: 0, width: 1, height: 1, r: 0, g: bad, b: 0),
+          throwsA(isA<InvalidParameterException>()),
+        );
+        expect(
+          () => canvas.drawText(font: font, x: 0, y: 0, size: 10, r: 0, g: 0, b: bad, text: 'x'),
+          throwsA(isA<InvalidParameterException>()),
+        );
+        expect(
+          () => canvas.drawFilledRect(x: 0, y: 0, width: 1, height: 1, r: 0, g: 0, b: 0, a: bad),
+          throwsA(isA<InvalidParameterException>()),
+        );
+      }
+
+      font.dispose();
+      canvas.dispose();
+    });
+
+    test('drawFilledRect and drawHollowRect report invalid dimensions instead of crashing', () {
+      final canvas = Pixer.canvas(4, 4);
+      const tooBig = (1 << 31); // i32::MAX + 1, as a u32 this is still in range.
+
+      expect(
+        () => canvas.drawFilledRect(x: 0, y: 0, width: tooBig, height: 4, r: 0, g: 0, b: 0),
+        throwsA(isA<InvalidDimensionsException>()),
+      );
+      expect(
+        () => canvas.drawHollowRect(x: 0, y: 0, width: 4, height: tooBig, r: 0, g: 0, b: 0),
+        throwsA(isA<InvalidDimensionsException>()),
+      );
+
+      canvas.dispose();
+    });
+
     test('drawFilledRect and drawHollowRect throw after dispose', () {
       final canvas = Pixer.canvas(10, 10);
       canvas.dispose();

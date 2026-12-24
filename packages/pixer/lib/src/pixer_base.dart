@@ -396,6 +396,23 @@ final class Pixer implements ffi.Finalizable {
     }
   }
 
+  /// Validates that each color channel is `0..255` before marshalling to
+  /// native `Uint8` parameters. FFI truncates (not clamps or throws) an
+  /// out-of-range `int` to 8 bits, so e.g. `r: 300` would otherwise silently
+  /// become `44` on the native side with no error anywhere.
+  static void _checkColorChannels({
+    required int r,
+    required int g,
+    required int b,
+    required int a,
+  }) {
+    for (final (name, value) in [('r', r), ('g', g), ('b', b), ('a', a)]) {
+      if (value < 0 || value > 255) {
+        throw InvalidParameterException('$name must be 0..255, got $value');
+      }
+    }
+  }
+
   /// Gets the image metadata (width, height, color type).
   ///
   /// The result is cached; subsequent calls return the cached value
@@ -605,6 +622,8 @@ final class Pixer implements ffi.Finalizable {
   ///
   /// `x`/`y` may be negative and the rect may extend past the canvas edge —
   /// it's clipped, not an error. A zero `width` or `height` is a no-op.
+  /// `a` alpha-blends with whatever's already there rather than overwriting
+  /// it outright.
   void drawFilledRect({
     required int x,
     required int y,
@@ -616,6 +635,7 @@ final class Pixer implements ffi.Finalizable {
     int a = 255,
   }) {
     _checkDisposed();
+    _checkColorChannels(r: r, g: g, b: b, a: a);
     final error = _errorFromValue(
       pixer_draw_filled_rect(_handle, x, y, width, height, r, g, b, a),
     );
@@ -641,6 +661,7 @@ final class Pixer implements ffi.Finalizable {
     int a = 255,
   }) {
     _checkDisposed();
+    _checkColorChannels(r: r, g: g, b: b, a: a);
     final error = _errorFromValue(
       pixer_draw_hollow_rect(_handle, x, y, width, height, r, g, b, a),
     );
@@ -670,6 +691,7 @@ final class Pixer implements ffi.Finalizable {
     required String text,
   }) {
     _checkDisposed();
+    _checkColorChannels(r: r, g: g, b: b, a: a);
     final textPtr = text.toNativeUtf8();
     try {
       final error = _errorFromValue(
