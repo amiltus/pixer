@@ -382,6 +382,156 @@ external ffi.Pointer<ImageHandle> pixer_grayscale(
 @ffi.Native<ffi.Pointer<ImageHandle> Function(ffi.Pointer<ImageHandle>)>()
 external ffi.Pointer<ImageHandle> pixer_invert(ffi.Pointer<ImageHandle> handle);
 
+/// Create a blank canvas of `width` x `height`, filled with the given RGBA
+/// background color. Returns null if `width` or `height` is zero.
+@ffi.Native<
+  ffi.Pointer<ImageHandle> Function(
+    ffi.Uint32,
+    ffi.Uint32,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+  )
+>()
+external ffi.Pointer<ImageHandle> pixer_canvas_new(
+  int width,
+  int height,
+  int r,
+  int g,
+  int b,
+  int a,
+);
+
+/// Draw a filled rectangle onto `handle` in place.
+///
+/// `x`/`y` may be negative and the rect may extend past the canvas edge -
+/// `imageproc` clips to the canvas bounds. A zero `width` or `height` is a
+/// no-op, not an error.
+@ffi.Native<
+  ImageErrorCode$1 Function(
+    ffi.Pointer<ImageHandle>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+    ffi.Uint32,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+  )
+>()
+external int pixer_draw_filled_rect(
+  ffi.Pointer<ImageHandle> handle,
+  int x,
+  int y,
+  int width,
+  int height,
+  int r,
+  int g,
+  int b,
+  int a,
+);
+
+/// Draw a 1px rectangle outline onto `handle` in place.
+///
+/// For a visually thicker border, call this (or `pixer_draw_filled_rect`
+/// with a thin strip) more than once at adjacent offsets - there's no
+/// `stroke_width` parameter here, matching `imageproc::drawing`'s own
+/// `draw_hollow_rect_mut`, which this wraps directly.
+@ffi.Native<
+  ImageErrorCode$1 Function(
+    ffi.Pointer<ImageHandle>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+    ffi.Uint32,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+  )
+>()
+external int pixer_draw_hollow_rect(
+  ffi.Pointer<ImageHandle> handle,
+  int x,
+  int y,
+  int width,
+  int height,
+  int r,
+  int g,
+  int b,
+  int a,
+);
+
+/// Load a font from in-memory TrueType/OpenType font file bytes.
+///
+/// Returns null if the bytes are empty, don't parse as a font, or `len`
+/// doesn't match a readable region. The font data is copied, so the caller's
+/// buffer does not need to outlive the returned handle.
+@ffi.Native<
+  ffi.Pointer<FontHandle> Function(ffi.Pointer<ffi.Uint8>, ffi.UintPtr)
+>()
+external ffi.Pointer<FontHandle> pixer_font_load_from_memory(
+  ffi.Pointer<ffi.Uint8> data,
+  int len,
+);
+
+/// Free a font handle returned by `pixer_font_load_from_memory`.
+@ffi.Native<ffi.Void Function(ffi.Pointer<FontHandle>)>()
+external void pixer_font_free(ffi.Pointer<FontHandle> handle);
+
+/// Draw one line of left-to-right text onto `handle` in place, top-left
+/// origin at `(x, y)`, at `size` pixels tall. No wrapping or line-breaking:
+/// embedded `\n` is drawn as a glyph like any other (likely a blank box, since
+/// most fonts have no visible glyph for it) rather than starting a new line.
+///
+/// Returns `InvalidPath` if `text` isn't valid UTF-8 (matching
+/// `cstr_to_str`'s existing error mapping elsewhere in this file), and
+/// `InvalidParameter` if `size` isn't finite and positive.
+@ffi.Native<
+  ImageErrorCode$1 Function(
+    ffi.Pointer<ImageHandle>,
+    ffi.Pointer<FontHandle>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Float,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Pointer<ffi.Char>,
+  )
+>()
+external int pixer_draw_text(
+  ffi.Pointer<ImageHandle> handle,
+  ffi.Pointer<FontHandle> font,
+  int x,
+  int y,
+  double size,
+  int r,
+  int g,
+  int b,
+  int a,
+  ffi.Pointer<ffi.Char> text,
+);
+
+/// Measure the width in pixels that `text` would occupy if drawn at `size`
+/// with `pixer_draw_text`, so callers can truncate/ellipsize before drawing.
+///
+/// This sums each glyph's own advance width; it does not apply kerning
+/// pairs, so it's a slight overestimate for most proportional fonts - fine
+/// for "does this fit, or do I need to cut it shorter", not meant to be
+/// pixel-exact. Returns `0.0` for empty text or a null/invalid font.
+@ffi.Native<
+  ffi.Float Function(ffi.Pointer<FontHandle>, ffi.Float, ffi.Pointer<ffi.Char>)
+>()
+external double pixer_measure_text_width(
+  ffi.Pointer<FontHandle> font,
+  double size,
+  ffi.Pointer<ffi.Char> text,
+);
+
 /// Image container format used for both decoding and encoding.
 enum ImageFormatEnum {
   /// Portable Network Graphics — lossless, alpha supported.
@@ -532,3 +682,5 @@ final class ImageMetadata extends ffi.Struct {
   @ffi.Uint8()
   external int format;
 }
+
+final class FontHandle extends ffi.Opaque {}

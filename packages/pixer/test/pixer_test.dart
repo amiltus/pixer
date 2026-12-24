@@ -5,6 +5,11 @@ import 'package:image/image.dart' as img;
 import 'package:pixer/pixer.dart';
 import 'package:test/test.dart';
 
+// `dart test` runs with the package root as the working directory, so this
+// is stable regardless of which test file or group invokes it.
+PixerFont _loadTestFont() =>
+    PixerFont.fromBytes(io.File('test/fixtures/DejaVuSans.ttf').readAsBytesSync());
+
 Uint8List _solidJpeg(int width, int height, {int quality = 90}) {
   final image = img.Image(width: width, height: height);
   img.fill(image, color: img.ColorRgb8(120, 160, 200));
@@ -994,5 +999,213 @@ void main() {
         image.dispose();
       },
     );
+  });
+
+  group('canvas drawing', () {
+    test('canvas starts out filled with the requested background color', () {
+      final canvas = Pixer.canvas(20, 16, r: 10, g: 20, b: 30);
+      expect(canvas.width, equals(20));
+      expect(canvas.height, equals(16));
+
+      final pngBytes = canvas.encode(const PixerPngEncoder());
+      final decoded = img.decodePng(pngBytes)!;
+      final corner = decoded.getPixel(0, 0);
+      expect(corner.r, equals(10));
+      expect(corner.g, equals(20));
+      expect(corner.b, equals(30));
+
+      canvas.dispose();
+    });
+
+    test('canvas rejects non-positive dimensions', () {
+      expect(
+        () => Pixer.canvas(0, 10),
+        throwsA(isA<InvalidDimensionsException>()),
+      );
+      expect(
+        () => Pixer.canvas(10, -1),
+        throwsA(isA<InvalidDimensionsException>()),
+      );
+    });
+
+    test('drawFilledRect paints a region and leaves the rest untouched', () {
+      final canvas = Pixer.canvas(20, 20, r: 255, g: 255, b: 255);
+      canvas.drawFilledRect(x: 4, y: 4, width: 8, height: 8, r: 200, g: 0, b: 0);
+
+      final decoded = img.decodePng(canvas.encode(const PixerPngEncoder()))!;
+      final inside = decoded.getPixel(6, 6);
+      final outside = decoded.getPixel(0, 0);
+      expect((inside.r, inside.g, inside.b), equals((200, 0, 0)));
+      expect((outside.r, outside.g, outside.b), equals((255, 255, 255)));
+
+      canvas.dispose();
+    });
+
+    test('drawHollowRect paints a border, not the interior', () {
+      final canvas = Pixer.canvas(20, 20, r: 255, g: 255, b: 255);
+      canvas.drawHollowRect(x: 2, y: 2, width: 10, height: 10, r: 0, g: 0, b: 255);
+
+      final decoded = img.decodePng(canvas.encode(const PixerPngEncoder()))!;
+      final border = decoded.getPixel(2, 2);
+      final interior = decoded.getPixel(6, 6);
+      expect((border.r, border.g, border.b), equals((0, 0, 255)));
+      expect(
+        (interior.r, interior.g, interior.b),
+        equals((255, 255, 255)),
+      );
+
+      canvas.dispose();
+    });
+
+    test('drawText changes pixels and produces a decodable image', () {
+      final canvas = Pixer.canvas(120, 40, r: 255, g: 255, b: 255);
+      final font = _loadTestFont();
+
+      canvas.drawText(
+        font: font,
+        x: 4,
+        y: 4,
+        size: 20,
+        r: 0,
+        g: 0,
+        b: 0,
+        text: 'Hi',
+      );
+
+      final pngBytes = canvas.encode(const PixerPngEncoder());
+      final decoded = img.decodePng(pngBytes)!;
+      expect(decoded.width, equals(120));
+      expect(decoded.height, equals(40));
+
+      var sawNonWhitePixel = false;
+      outer:
+      for (var y = 0; y < decoded.height; y++) {
+        for (var x = 0; x < decoded.width; x++) {
+          final pixel = decoded.getPixel(x, y);
+          if (pixel.r != 255 || pixel.g != 255 || pixel.b != 255) {
+            sawNonWhitePixel = true;
+            break outer;
+          }
+        }
+      }
+      expect(sawNonWhitePixel, isTrue);
+
+      font.dispose();
+      canvas.dispose();
+    });
+
+    test('measureTextWidth grows with longer text and is reusable before drawing', () {
+      final font = _loadTestFont();
+      final shortWidth = Pixer.measureTextWidth(font, 24, 'a');
+      final longWidth = Pixer.measureTextWidth(font, 24, 'abcdefgh');
+
+      expect(shortWidth, greaterThan(0));
+      expect(longWidth, greaterThan(shortWidth));
+
+      font.dispose();
+    });
+
+    test('drawFilledRect blends a semi-transparent color with the background', () {
+      final canvas = Pixer.canvas(10, 10, r: 255, g: 255, b: 255);
+      canvas.drawFilledRect(x: 0, y: 0, width: 10, height: 10, r: 200, g: 0, b: 0, a: 128);
+
+      final decoded = img.decodePng(canvas.encode(const PixerPngEncoder()))!;
+      final pixel = decoded.getPixel(5, 5);
+      // A real alpha blend lands strictly between the background and the
+      // drawn color on every channel that differs between them - a flat
+      // overwrite would put the raw (200, 0, 0) on the canvas instead,
+      // leaving g/b at exactly 0.
+      expect(pixel.g, greaterThan(0));
+      expect(pixel.g, lessThan(255));
+      expect(pixel.b, greaterThan(0));
+      expect(pixel.b, lessThan(255));
+
+      canvas.dispose();
+    });
+
+    test('drawHollowRect blends a semi-transparent color with the background', () {
+      final canvas = Pixer.canvas(10, 10, r: 255, g: 255, b: 255);
+      canvas.drawHollowRect(x: 2, y: 2, width: 5, height: 5, r: 200, g: 0, b: 0, a: 128);
+
+      final decoded = img.decodePng(canvas.encode(const PixerPngEncoder()))!;
+      // (4, 2) is the midpoint of the top edge, not a corner - corners are
+      // drawn by two line segments each, so they blend twice and aren't a
+      // clean single-blend sample.
+      final pixel = decoded.getPixel(4, 2);
+      expect(pixel.g, greaterThan(0));
+      expect(pixel.g, lessThan(255));
+      expect(pixel.b, greaterThan(0));
+      expect(pixel.b, lessThan(255));
+
+      canvas.dispose();
+    });
+
+    test('drawFilledRect, drawHollowRect, and drawText reject out-of-range color channels', () {
+      final canvas = Pixer.canvas(10, 10);
+      final font = _loadTestFont();
+
+      for (final bad in [-1, 256]) {
+        expect(
+          () => canvas.drawFilledRect(x: 0, y: 0, width: 1, height: 1, r: bad, g: 0, b: 0),
+          throwsA(isA<InvalidParameterException>()),
+        );
+        expect(
+          () => canvas.drawHollowRect(x: 0, y: 0, width: 1, height: 1, r: 0, g: bad, b: 0),
+          throwsA(isA<InvalidParameterException>()),
+        );
+        expect(
+          () => canvas.drawText(font: font, x: 0, y: 0, size: 10, r: 0, g: 0, b: bad, text: 'x'),
+          throwsA(isA<InvalidParameterException>()),
+        );
+        expect(
+          () => canvas.drawFilledRect(x: 0, y: 0, width: 1, height: 1, r: 0, g: 0, b: 0, a: bad),
+          throwsA(isA<InvalidParameterException>()),
+        );
+      }
+
+      font.dispose();
+      canvas.dispose();
+    });
+
+    test('drawFilledRect and drawHollowRect report invalid dimensions instead of crashing', () {
+      final canvas = Pixer.canvas(4, 4);
+      const tooBig = (1 << 31); // i32::MAX + 1, as a u32 this is still in range.
+
+      expect(
+        () => canvas.drawFilledRect(x: 0, y: 0, width: tooBig, height: 4, r: 0, g: 0, b: 0),
+        throwsA(isA<InvalidDimensionsException>()),
+      );
+      expect(
+        () => canvas.drawHollowRect(x: 0, y: 0, width: 4, height: tooBig, r: 0, g: 0, b: 0),
+        throwsA(isA<InvalidDimensionsException>()),
+      );
+
+      canvas.dispose();
+    });
+
+    test('drawFilledRect and drawHollowRect throw after dispose', () {
+      final canvas = Pixer.canvas(10, 10);
+      canvas.dispose();
+
+      expect(
+        () => canvas.drawFilledRect(x: 0, y: 0, width: 1, height: 1, r: 0, g: 0, b: 0),
+        throwsA(isA<InvalidPointerException>()),
+      );
+      expect(
+        () => canvas.drawHollowRect(x: 0, y: 0, width: 1, height: 1, r: 0, g: 0, b: 0),
+        throwsA(isA<InvalidPointerException>()),
+      );
+    });
+
+    test('PixerFont.fromBytes rejects empty or garbage bytes', () {
+      expect(
+        () => PixerFont.fromBytes(Uint8List(0)),
+        throwsA(isA<DecodingException>()),
+      );
+      expect(
+        () => PixerFont.fromBytes(Uint8List.fromList([1, 2, 3, 4])),
+        throwsA(isA<DecodingException>()),
+      );
+    });
   });
 }

@@ -7,6 +7,7 @@ import 'bindings/bindings.dart';
 import 'image_metadata.dart';
 import 'pixer_encoder.dart';
 import 'pixer_exception.dart';
+import 'pixer_font.dart';
 
 /// A loaded image, backed by native Rust.
 ///
@@ -151,6 +152,30 @@ final class Pixer implements ffi.Finalizable {
       malloc.free(dataPtr);
       malloc.free(errorPtr);
     }
+  }
+
+  /// Creates a blank canvas of `width` x `height`, filled with
+  /// `(r, g, b, a)` (each `0..255`, default opaque white).
+  ///
+  /// Use with [drawFilledRect], [drawHollowRect], and [drawText] to compose
+  /// a thumbnail or diagram from scratch, then [encode] the result — the
+  /// building block for rendering something that isn't already an image
+  /// (e.g. a spreadsheet-grid preview) rather than transforming one that is.
+  ///
+  /// Throws [InvalidDimensionsException] if `width` or `height` is `<= 0`.
+  factory Pixer.canvas(
+    int width,
+    int height, {
+    int r = 255,
+    int g = 255,
+    int b = 255,
+    int a = 255,
+  }) {
+    if (width <= 0 || height <= 0) {
+      throw InvalidDimensionsException('width and height must be > 0');
+    }
+    final handle = pixer_canvas_new(width, height, r, g, b, a);
+    return _fromNativeHandle(handle, 'canvas');
   }
 
   /// Loads an image from a file path, decoding at the smallest resolution
@@ -353,7 +378,10 @@ final class Pixer implements ffi.Finalizable {
     }
   }
 
-  Pixer _fromNativeHandle(ffi.Pointer<ImageHandle> handle, String operation) {
+  static Pixer _fromNativeHandle(
+    ffi.Pointer<ImageHandle> handle,
+    String operation,
+  ) {
     if (handle == ffi.nullptr) {
       throw UnknownException('operation: $operation');
     }
@@ -365,6 +393,23 @@ final class Pixer implements ffi.Finalizable {
       return ImageErrorCode.fromValue(value);
     } on ArgumentError {
       return ImageErrorCode.Unknown;
+    }
+  }
+
+  /// Validates that each color channel is `0..255` before marshalling to
+  /// native `Uint8` parameters. FFI truncates (not clamps or throws) an
+  /// out-of-range `int` to 8 bits, so e.g. `r: 300` would otherwise silently
+  /// become `44` on the native side with no error anywhere.
+  static void _checkColorChannels({
+    required int r,
+    required int g,
+    required int b,
+    required int a,
+  }) {
+    for (final (name, value) in [('r', r), ('g', g), ('b', b), ('a', a)]) {
+      if (value < 0 || value > 255) {
+        throw InvalidParameterException('$name must be 0..255, got $value');
+      }
     }
   }
 
@@ -565,6 +610,127 @@ final class Pixer implements ffi.Finalizable {
     _checkDisposed();
     final handle = pixer_invert(_handle);
     return _fromNativeHandle(handle, 'invert');
+  }
+
+  /// Draws a filled rectangle directly onto this image, in place.
+  ///
+  /// Unlike every other method on [Pixer] — which returns a new instance and
+  /// leaves the original unchanged — this one, [drawHollowRect], and
+  /// [drawText] mutate `this`. That's deliberate: composing a scene (a grid
+  /// of cell borders and labels, say) out of many draw calls would otherwise
+  /// mean cloning the whole canvas on every single call.
+  ///
+  /// `x`/`y` may be negative and the rect may extend past the canvas edge —
+  /// it's clipped, not an error. A zero `width` or `height` is a no-op.
+  /// `a` alpha-blends with whatever's already there rather than overwriting
+  /// it outright.
+  void drawFilledRect({
+    required int x,
+    required int y,
+    required int width,
+    required int height,
+    required int r,
+    required int g,
+    required int b,
+    int a = 255,
+  }) {
+    _checkDisposed();
+    _checkColorChannels(r: r, g: g, b: b, a: a);
+    final error = _errorFromValue(
+      pixer_draw_filled_rect(_handle, x, y, width, height, r, g, b, a),
+    );
+    if (error != ImageErrorCode.Success) {
+      throw PixerException.fromCode(error, context: 'operation: drawFilledRect');
+    }
+    _cachedMetadata = null;
+  }
+
+  /// Draws a 1px rectangle outline directly onto this image, in place.
+  ///
+  /// See [drawFilledRect] for why this mutates rather than returning a new
+  /// [Pixer]. For a thicker border, call this more than once at adjacent
+  /// offsets, or use [drawFilledRect] with a thin strip.
+  void drawHollowRect({
+    required int x,
+    required int y,
+    required int width,
+    required int height,
+    required int r,
+    required int g,
+    required int b,
+    int a = 255,
+  }) {
+    _checkDisposed();
+    _checkColorChannels(r: r, g: g, b: b, a: a);
+    final error = _errorFromValue(
+      pixer_draw_hollow_rect(_handle, x, y, width, height, r, g, b, a),
+    );
+    if (error != ImageErrorCode.Success) {
+      throw PixerException.fromCode(error, context: 'operation: drawHollowRect');
+    }
+    _cachedMetadata = null;
+  }
+
+  /// Draws one line of left-to-right text directly onto this image, in
+  /// place, top-left origin at `(x, y)`, `size` pixels tall.
+  ///
+  /// See [drawFilledRect] for why this mutates rather than returning a new
+  /// [Pixer]. There's no wrapping, kerning, or line-breaking — this draws
+  /// exactly the glyphs in `text`, left to right, one line. For a string
+  /// that might not fit, measure first with [measureTextWidth] and truncate
+  /// yourself.
+  void drawText({
+    required PixerFont font,
+    required int x,
+    required int y,
+    required double size,
+    required int r,
+    required int g,
+    required int b,
+    int a = 255,
+    required String text,
+  }) {
+    _checkDisposed();
+    _checkColorChannels(r: r, g: g, b: b, a: a);
+    final textPtr = text.toNativeUtf8();
+    try {
+      final error = _errorFromValue(
+        pixer_draw_text(
+          _handle,
+          font.handleForPixer,
+          x,
+          y,
+          size,
+          r,
+          g,
+          b,
+          a,
+          textPtr.cast(),
+        ),
+      );
+      if (error != ImageErrorCode.Success) {
+        throw PixerException.fromCode(error, context: 'operation: drawText');
+      }
+      _cachedMetadata = null;
+    } finally {
+      malloc.free(textPtr);
+    }
+  }
+
+  /// Measures the width in pixels that `text` would occupy if drawn at
+  /// `size` with [drawText], so callers can truncate/ellipsize before
+  /// drawing.
+  ///
+  /// Sums each glyph's own advance width without applying kerning pairs, so
+  /// it's a slight overestimate for most proportional fonts — fine for
+  /// "does this fit", not pixel-exact.
+  static double measureTextWidth(PixerFont font, double size, String text) {
+    final textPtr = text.toNativeUtf8();
+    try {
+      return pixer_measure_text_width(font.handleForPixer, size, textPtr.cast());
+    } finally {
+      malloc.free(textPtr);
+    }
   }
 
   /// Disposes the native resources
