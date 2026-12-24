@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'abi.dart';
 import 'bindings/bindings.dart';
 import 'image_metadata.dart';
 import 'pixer_encoder.dart';
@@ -84,6 +85,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the image format cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromFile(String path) {
+    ensureNativeLibrary();
     _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     final errorPtr = malloc.allocate<ffi.Uint32>(ffi.sizeOf<ffi.Uint32>());
@@ -105,6 +107,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the buffer is empty or cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromMemory(Uint8List data) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -130,6 +133,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the buffer is empty or cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromMemoryWithFormat(Uint8List data, ImageFormatEnum format) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -173,6 +177,7 @@ final class Pixer implements ffi.Finalizable {
     int b = 255,
     int a = 255,
   }) {
+    ensureNativeLibrary();
     if (width <= 0 ||
         height <= 0 ||
         width > _maxDimension ||
@@ -217,6 +222,7 @@ final class Pixer implements ffi.Finalizable {
     required int targetWidth,
     required int targetHeight,
   }) {
+    ensureNativeLibrary();
     _checkPath(path);
     _validateTargetDimensions(targetWidth, targetHeight);
     final pathPtr = path.toNativeUtf8();
@@ -253,6 +259,7 @@ final class Pixer implements ffi.Finalizable {
     required int targetWidth,
     required int targetHeight,
   }) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -304,6 +311,7 @@ final class Pixer implements ffi.Finalizable {
   ///
   /// This is intended for admission checks before loading very large images.
   static PixerMetadata readMetadataFromFile(String path) {
+    ensureNativeLibrary();
     _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     final metadataPtr = malloc.allocate<ImageMetadata>(
@@ -333,6 +341,7 @@ final class Pixer implements ffi.Finalizable {
   /// This copies the compressed input bytes across FFI, but avoids allocating
   /// the decoded pixel buffer.
   static PixerMetadata readMetadataFromMemory(Uint8List data) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }

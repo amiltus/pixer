@@ -185,6 +185,13 @@ void pixer_free_string(char *ptr);
 void pixer_free_buffer(uint8_t *ptr, uintptr_t len);
 
 /**
+ * Version of the C API. Increment whenever an export is added or changed, so
+ * an outdated binary is reported as such rather than failing on first use of
+ * whatever it lacks. Must match `pixerAbiVersion` in Dart.
+ */
+uint32_t pixer_abi_version(void);
+
+/**
  * Free an image handle
  */
 void pixer_free(struct ImageHandle *handle);

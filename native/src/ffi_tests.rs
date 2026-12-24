@@ -395,11 +395,23 @@ fn color_adjustments_change_values_and_keep_the_source() {
     assert_eq!(first(pixer_brighten(handle, -255)), [0, 0, 0, 128]);
     assert_eq!(first(pixer_adjust_contrast(handle, 0.0)), [100, 150, 200, 128]);
     assert_eq!(first(pixer_invert(handle))[..3], [155, 105, 55]);
-    assert_eq!(take(pixer_grayscale(handle)).color(), image::ColorType::L8);
+    assert_eq!(take(pixer_grayscale(handle)).color(), image::ColorType::La8);
     let unchanged = with_image(handle, |img| img.as_bytes().to_vec()).unwrap();
     assert_eq!(unchanged, source.as_bytes());
     assert!(pixer_adjust_contrast(handle, f32::NAN).is_null());
     pixer_free(handle);
+}
+
+#[test]
+fn grayscale_keeps_alpha_and_bit_depth() {
+    let translucent = flat(4, 4, [200, 100, 50, 128]);
+    let out = apply(&translucent, |s| pixer_grayscale(s));
+    assert_eq!(out.color(), image::ColorType::La8);
+    assert_eq!(out.to_rgba8().get_pixel(0, 0)[3], 128);
+
+    let deep = DynamicImage::ImageRgb16(translucent.to_rgb16());
+    let out = apply(&deep, |s| pixer_grayscale(s));
+    assert_eq!(out.color(), image::ColorType::L16);
 }
 
 // ---------------------------------------------------------------- encoding

@@ -18,6 +18,12 @@ external void pixer_free_string(ffi.Pointer<ffi.Char> ptr);
 )
 external void pixer_free_buffer(ffi.Pointer<ffi.Uint8> ptr, int len);
 
+/// Version of the C API. Increment whenever an export is added or changed, so
+/// an outdated binary is reported as such rather than failing on first use of
+/// whatever it lacks. Must match `pixerAbiVersion` in Dart.
+@ffi.Native<ffi.Uint32 Function()>(isLeaf: true)
+external int pixer_abi_version();
+
 /// Free an image handle
 @ffi.Native<ffi.Void Function(ffi.Pointer<ImageHandle>)>(isLeaf: true)
 external void pixer_free(ffi.Pointer<ImageHandle> handle);

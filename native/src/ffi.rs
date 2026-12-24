@@ -596,6 +596,16 @@ fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 // Memory Management
 // ============================================================================
 
+/// Version of the C API. Increment whenever an export is added or changed, so
+/// an outdated binary is reported as such rather than failing on first use of
+/// whatever it lacks. Must match `pixerAbiVersion` in Dart.
+const ABI_VERSION: u32 = 1;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pixer_abi_version() -> u32 {
+    ABI_VERSION
+}
+
 /// Free a string allocated by Rust
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_free_string(ptr: *mut c_char) {
@@ -1632,7 +1642,8 @@ pub extern "C" fn pixer_adjust_contrast(handle: *const ImageHandle, c: f32) -> *
 pub extern "C" fn pixer_grayscale(handle: *const ImageHandle) -> *mut ImageHandle {
     guard(std::ptr::null_mut(), || {
         with_image(handle, |img| {
-            into_handle(DynamicImage::ImageLuma8(img.to_luma8()))
+            // Keeps transparency and bit depth; `to_luma8` drops both.
+            into_handle(img.grayscale())
         })
         .unwrap_or(std::ptr::null_mut())
     })

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'abi.dart';
 import 'bindings/bindings.dart';
 import 'pixer_exception.dart';
 
@@ -39,6 +40,7 @@ final class PixerFont implements ffi.Finalizable {
   /// Throws [DecodingException] if the bytes are empty or don't parse as a
   /// font.
   factory PixerFont.fromBytes(Uint8List bytes) {
+    ensureNativeLibrary();
     if (bytes.isEmpty) {
       throw DecodingException('font bytes are empty');
     }
