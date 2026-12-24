@@ -101,7 +101,12 @@ jobs:
         if: ${{ matrix.os == 'ubuntu' }} # Only build on one host.
 
       - name: Install native toolchains
-        run: sudo apt-get update && sudo apt-get install clang-15 gcc-i686-linux-gnu gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf gcc-riscv64-linux-gnu
+        # Unversioned `clang` rather than a pinned `clang-N`: the pinned
+        # package (previously clang-15) stops being installable once the
+        # ubuntu-latest runner image moves past the Ubuntu release that
+        # shipped it in its default archives - nothing here needs that
+        # exact version, just a working host C compiler for the `cc` crate.
+        run: sudo apt-get update && sudo apt-get install clang gcc-i686-linux-gnu gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf gcc-riscv64-linux-gnu
         if: ${{ matrix.os == 'ubuntu' }}
 
       - name: Install Rust targets (Linux)
