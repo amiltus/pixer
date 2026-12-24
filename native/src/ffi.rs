@@ -192,18 +192,21 @@ fn error_to_code(err: &ImageError) -> ImageErrorCode {
     }
 }
 
-fn get_metadata(img: &DynamicImage) -> ImageMetadata {
-    let color_type = match img.color() {
+fn color_code(color: image::ColorType) -> u8 {
+    match color {
         image::ColorType::L8 | image::ColorType::L16 => 0,
         image::ColorType::La8 | image::ColorType::La16 => 1,
         image::ColorType::Rgb8 | image::ColorType::Rgb16 | image::ColorType::Rgb32F => 2,
         image::ColorType::Rgba8 | image::ColorType::Rgba16 | image::ColorType::Rgba32F => 3,
         _ => 3,
-    };
+    }
+}
+
+fn get_metadata(img: &DynamicImage) -> ImageMetadata {
     ImageMetadata {
         width: img.width(),
         height: img.height(),
-        color_type,
+        color_type: color_code(img.color()),
         // `DynamicImage` doesn't retain the format it was decoded from.
         format: 255,
     }
@@ -292,16 +295,14 @@ fn read_metadata_from_reader<R: BufRead + Seek>(
     let format = reader.format().map(format_to_code).unwrap_or(255);
     let mut decoder = reader.into_decoder().map_err(|e| error_to_code(&e))?;
     let (mut width, mut height) = decoder.dimensions();
+    let color = decoder.color_type();
     if swaps_axes(decoder.orientation().unwrap_or(Orientation::NoTransforms)) {
         std::mem::swap(&mut width, &mut height);
     }
     Ok(ImageMetadata {
         width,
         height,
-        // Header-only dimensions are available without decoding pixels. The
-        // image crate does not expose a generic header-only color type here, so
-        // keep this conservative for callers that estimate decoded memory.
-        color_type: 3,
+        color_type: color_code(color),
         format,
     })
 }
@@ -1011,7 +1012,11 @@ pub extern "C" fn pixer_load_scaled_from_file_with_error(
             }
         };
 
-        if let Ok(bytes) = std::fs::read(&path_str) {
+        // Only regular files of a bounded size are read whole: a device never
+        // ends, and a huge file would exhaust memory.
+        let readable = std::fs::metadata(&path_str)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE_BYTES);
+        if let Some(bytes) = readable.then(|| std::fs::read(&path_str).ok()).flatten() {
             if let Some(img) = try_decode_scaled(&bytes, target_width, target_height) {
                 set_error(out_error, ImageErrorCode::Success);
                 return into_handle(img);
@@ -2671,6 +2676,16 @@ mod tests {
         assert!(pixer_measure_text_width(font, 8.0, text.as_ptr()).is_infinite());
         pixer_font_free(font);
         pixer_free(canvas);
+    }
+
+
+    #[test]
+    fn header_only_metadata_reports_the_real_color_type() {
+        let bytes = encode(&solid(4, 4, [1, 2, 3]), ImageFormat::Png);
+        let metadata = read_metadata_from_reader(ImageReader::new(Cursor::new(&bytes[..])))
+            .ok()
+            .unwrap();
+        assert_eq!(metadata.color_type, 2);
     }
 
 }

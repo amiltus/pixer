@@ -84,9 +84,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the image format cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromFile(String path) {
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     final errorPtr = malloc.allocate<ffi.Uint32>(ffi.sizeOf<ffi.Uint32>());
     try {
@@ -219,9 +217,7 @@ final class Pixer implements ffi.Finalizable {
     required int targetWidth,
     required int targetHeight,
   }) {
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    _checkPath(path);
     _validateTargetDimensions(targetWidth, targetHeight);
     final pathPtr = path.toNativeUtf8();
     final errorPtr = malloc.allocate<ffi.Uint32>(ffi.sizeOf<ffi.Uint32>());
@@ -283,6 +279,17 @@ final class Pixer implements ffi.Finalizable {
     }
   }
 
+  static void _checkPath(String path) {
+    if (path.trim().isEmpty) {
+      throw InvalidPathException('path is empty');
+    }
+    // C strings end at NUL, so the rest would be silently dropped and a
+    // different file opened.
+    if (path.contains('\u0000')) {
+      throw InvalidPathException('path contains a NUL character');
+    }
+  }
+
   static void _validateTargetDimensions(int targetWidth, int targetHeight) {
     if (targetWidth <= 0 ||
         targetHeight <= 0 ||
@@ -297,9 +304,7 @@ final class Pixer implements ffi.Finalizable {
   ///
   /// This is intended for admission checks before loading very large images.
   static PixerMetadata readMetadataFromFile(String path) {
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     final metadataPtr = malloc.allocate<ImageMetadata>(
       ffi.sizeOf<ImageMetadata>(),
@@ -464,9 +469,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [InvalidPathException] if the path is empty.
   void saveToFile(String path) {
     _checkDisposed();
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     try {
       final errorCode = pixer_save(_handle, pathPtr.cast());

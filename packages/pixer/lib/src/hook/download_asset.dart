@@ -8,8 +8,6 @@ import 'package:pixer/src/hook/version.dart';
 Uri downloadUri(String target) =>
     Uri.parse('https://github.com/amiltus/pixer/releases/download/$version/$target');
 
-final _httpClient = HttpClient();
-
 /// Downloads the asset for the given target OS and architecture.
 Future<File> downloadAsset({
   required OS targetOS,
@@ -17,13 +15,15 @@ Future<File> downloadAsset({
   required IOSSdk? iOSSdk,
   required Directory outputDirectory,
 }) async {
+  // One client per call: closing a shared one breaks every later download.
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
   try {
     final targetName = targetOS.dylibFileName(
       createTargetName(targetOS, targetArchitecture, iOSSdk),
     );
 
     final uri = downloadUri(targetName);
-    final request = await _httpClient.getUrl(uri);
+    final request = await client.getUrl(uri);
     final response = await request.close();
 
     if (response.statusCode != 200) {
@@ -36,7 +36,7 @@ Future<File> downloadAsset({
 
     return library;
   } finally {
-    _httpClient.close();
+    client.close();
   }
 }
 
