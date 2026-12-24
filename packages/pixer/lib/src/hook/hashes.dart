@@ -2,16 +2,16 @@
 //    dart tool/generate_asset_hashes.dart
 
 const assetHashes = <String, String>{
-  'libpixer_android_arm64.so': 'dff6ba41953f1610f1759413bb50b6fb',
-  'libpixer_android_armv7.so': 'a1e39b75e89f42996d623e71d3b865b2',
-  'libpixer_android_x86_64.so': '52ce53cd2484c61e778d460ff400bdf0',
-  'libpixer_ios_arm64.dylib': 'c3e4daea92b315d4f446eaeca399ea8b',
-  'libpixer_ios_sim_arm64.dylib': 'ac1b5f96b9a362e46e5ba9c1bb001218',
-  'libpixer_ios_sim_x86_64.dylib': '5467d0c35a91ba98f9ec981362b6c1a8',
-  'libpixer_linux_aarch64.so': '80a917866e21ecfa88a9bed6f25544dd',
-  'libpixer_linux_x86_64.so': 'd3e14a06fa36e9b073e97b7fef6e6173',
-  'libpixer_macos_arm64.dylib': '4facfcac441d476170389af7971ee2be',
-  'libpixer_macos_x86_64.dylib': '320963b9d499c3009daf2a51810ba156',
-  'pixer_windows_arm64.dll': '444fecdd5336f704ba17cadc77873762',
-  'pixer_windows_x86_64.dll': '47e73deeb7a1def9819d2bf2799be1ff',
+  'libpixer_android_arm64.so': 'df03a715235004d9bba9b609d0ad3ab8',
+  'libpixer_android_armv7.so': '289c1bfc6bfd25198656bc81a9316715',
+  'libpixer_android_x86_64.so': 'c9a16c98fda028d8e37eb9ddfee2ccfc',
+  'libpixer_ios_arm64.dylib': 'b8eb3f40cac90b50a2645675fc9f3198',
+  'libpixer_ios_sim_arm64.dylib': '68b897aae67a3cede231dc6a0696190e',
+  'libpixer_ios_sim_x86_64.dylib': '28e044e03477b1b25833556cba3a5209',
+  'libpixer_linux_aarch64.so': '413c4ce933cf338307bd3b26b6ce3468',
+  'libpixer_linux_x86_64.so': '9366184c54034ebfc9054e4bd8b686ce',
+  'libpixer_macos_arm64.dylib': 'b1d9748f85f7bd31a557a38411b1b501',
+  'libpixer_macos_x86_64.dylib': '67c8fe652c626ae11e983877c6d2b52d',
+  'pixer_windows_arm64.dll': '5d07fee5b1429f1f6f7a6611219b5b27',
+  'pixer_windows_x86_64.dll': '346474d36c977858cf5e7bff9311e6f8',
 };
