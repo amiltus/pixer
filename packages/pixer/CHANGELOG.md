@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.0
 
 - **Added:** Canvas drawing primitives for composing a thumbnail or diagram from scratch rather than only transforming an existing image: `Pixer.canvas(width, height, {r, g, b, a})`, `Pixer.drawFilledRect(...)`, `Pixer.drawHollowRect(...)`, `PixerFont.fromBytes(bytes)`, `Pixer.drawText(...)`, and `Pixer.measureTextWidth(font, size, text)`. Unlike every other `Pixer` method, the three draw methods mutate the receiver in place rather than returning a new instance — see their doc comments for why. `drawFilledRect`/`drawHollowRect`'s `a` channel alpha-blends with the existing canvas content rather than overwriting it; all three draw methods validate their color channels and dimensions client-side and report `InvalidDimensions` from the native side for a rect whose bounds can't be represented, rather than risking a crash.
 - **Changed:** Images are now rotated and flipped upright according to their EXIF orientation on every load, including scaled loads, and `readMetadataFromFile`/`readMetadataFromMemory` report the upright dimensions. `width` and `height` are therefore swapped for portrait phone photos compared with earlier versions.
