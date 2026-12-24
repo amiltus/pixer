@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'abi.dart';
 import 'bindings/bindings.dart';
 import 'image_metadata.dart';
 import 'pixer_encoder.dart';
@@ -36,7 +37,7 @@ final class Pixer implements ffi.Finalizable {
       this,
       _handle.cast(),
       detach: this,
-      externalSize: _estimateExternalSize(_handle),
+      externalSize: pixer_image_byte_length(_handle),
     );
   }
 
@@ -47,29 +48,12 @@ final class Pixer implements ffi.Finalizable {
     ).cast(),
   );
 
+  /// Larger values would be silently truncated to 32 bits by FFI.
+  static const _maxDimension = 0x7fffffff;
+
   final ffi.Pointer<ImageHandle> _handle;
   bool _isDisposed = false;
   PixerMetadata? _cachedMetadata;
-
-  static int _estimateExternalSize(ffi.Pointer<ImageHandle> handle) {
-    final metadataPtr =
-        malloc.allocate<ImageMetadata>(ffi.sizeOf<ImageMetadata>());
-    try {
-      final errorCode = pixer_get_metadata(handle, metadataPtr);
-      if (errorCode != 0) return 0;
-
-      final metadata = PixerMetadata.fromNative(metadataPtr);
-      final bytesPerPixel = switch (metadata.colorType) {
-        ColorType.luminance => 1,
-        ColorType.luminanceAlpha => 2,
-        ColorType.rgb => 3,
-        ColorType.rgba => 4,
-      };
-      return metadata.width * metadata.height * bytesPerPixel;
-    } finally {
-      malloc.free(metadataPtr);
-    }
-  }
 
   /// Whether the native resources have been disposed.
   bool get isDisposed => _isDisposed;
@@ -81,9 +65,8 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the image format cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromFile(String path) {
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    ensureNativeLibrary();
+    _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     final errorPtr = malloc.allocate<ffi.Uint32>(ffi.sizeOf<ffi.Uint32>());
     try {
@@ -104,6 +87,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the buffer is empty or cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromMemory(Uint8List data) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -129,6 +113,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [DecodingException] if the buffer is empty or cannot be decoded.
   /// Throws [UnsupportedFormatException] if the format is not supported.
   factory Pixer.fromMemoryWithFormat(Uint8List data, ImageFormatEnum format) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -162,7 +147,8 @@ final class Pixer implements ffi.Finalizable {
   /// building block for rendering something that isn't already an image
   /// (e.g. a spreadsheet-grid preview) rather than transforming one that is.
   ///
-  /// Throws [InvalidDimensionsException] if `width` or `height` is `<= 0`.
+  /// Throws [InvalidDimensionsException] if `width` or `height` is `<= 0`, or
+  /// if the canvas would need more than 512 MiB.
   factory Pixer.canvas(
     int width,
     int height, {
@@ -171,11 +157,18 @@ final class Pixer implements ffi.Finalizable {
     int b = 255,
     int a = 255,
   }) {
-    if (width <= 0 || height <= 0) {
-      throw InvalidDimensionsException('width and height must be > 0');
+    ensureNativeLibrary();
+    if (width <= 0 ||
+        height <= 0 ||
+        width > _maxDimension ||
+        height > _maxDimension) {
+      throw InvalidDimensionsException('width and height are out of range');
     }
     final handle = pixer_canvas_new(width, height, r, g, b, a);
-    return _fromNativeHandle(handle, 'canvas');
+    if (handle == ffi.nullptr) {
+      throw InvalidDimensionsException('canvas ${width}x$height is too large');
+    }
+    return Pixer._(handle);
   }
 
   /// Loads an image from a file path, decoding at the smallest resolution
@@ -209,9 +202,8 @@ final class Pixer implements ffi.Finalizable {
     required int targetWidth,
     required int targetHeight,
   }) {
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    ensureNativeLibrary();
+    _checkPath(path);
     _validateTargetDimensions(targetWidth, targetHeight);
     final pathPtr = path.toNativeUtf8();
     final errorPtr = malloc.allocate<ffi.Uint32>(ffi.sizeOf<ffi.Uint32>());
@@ -247,6 +239,7 @@ final class Pixer implements ffi.Finalizable {
     required int targetWidth,
     required int targetHeight,
   }) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -273,10 +266,24 @@ final class Pixer implements ffi.Finalizable {
     }
   }
 
+  static void _checkPath(String path) {
+    if (path.trim().isEmpty) {
+      throw InvalidPathException('path is empty');
+    }
+    // C strings end at NUL, so the rest would be silently dropped and a
+    // different file opened.
+    if (path.contains('\u0000')) {
+      throw InvalidPathException('path contains a NUL character');
+    }
+  }
+
   static void _validateTargetDimensions(int targetWidth, int targetHeight) {
-    if (targetWidth <= 0 || targetHeight <= 0) {
+    if (targetWidth <= 0 ||
+        targetHeight <= 0 ||
+        targetWidth > _maxDimension ||
+        targetHeight > _maxDimension) {
       throw InvalidDimensionsException(
-          'targetWidth and targetHeight must be > 0');
+          'targetWidth and targetHeight are out of range');
     }
   }
 
@@ -284,9 +291,8 @@ final class Pixer implements ffi.Finalizable {
   ///
   /// This is intended for admission checks before loading very large images.
   static PixerMetadata readMetadataFromFile(String path) {
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    ensureNativeLibrary();
+    _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     final metadataPtr = malloc.allocate<ImageMetadata>(
       ffi.sizeOf<ImageMetadata>(),
@@ -315,6 +321,7 @@ final class Pixer implements ffi.Finalizable {
   /// This copies the compressed input bytes across FFI, but avoids allocating
   /// the decoded pixel buffer.
   static PixerMetadata readMetadataFromMemory(Uint8List data) {
+    ensureNativeLibrary();
     if (data.isEmpty) {
       throw DecodingException('input buffer is empty');
     }
@@ -451,9 +458,7 @@ final class Pixer implements ffi.Finalizable {
   /// Throws [InvalidPathException] if the path is empty.
   void saveToFile(String path) {
     _checkDisposed();
-    if (path.trim().isEmpty) {
-      throw InvalidPathException('path is empty');
-    }
+    _checkPath(path);
     final pathPtr = path.toNativeUtf8();
     try {
       final errorCode = pixer_save(_handle, pathPtr.cast());
@@ -493,10 +498,16 @@ final class Pixer implements ffi.Finalizable {
   }) {
     _checkDisposed();
     _validateDimensions(width, height);
+    if (width > _maxDimension || height > _maxDimension) {
+      throw InvalidDimensionsException('width and height are out of range');
+    }
     final handle = preserveAspectRatio
         ? pixer_resize(_handle, width, height, filter.value)
         : pixer_resize_exact(_handle, width, height, filter.value);
-    return _fromNativeHandle(handle, 'resize');
+    if (handle == ffi.nullptr) {
+      throw InvalidDimensionsException('resized image would be too large');
+    }
+    return Pixer._(handle);
   }
 
   /// Crops the image to the specified rectangle
@@ -558,12 +569,12 @@ final class Pixer implements ffi.Finalizable {
   ///
   /// [sigma] controls the blur strength (higher = more blur).
   /// A value of 0 results in no change.
-  /// Throws [ArgumentError] if sigma is negative.
+  /// Throws [ArgumentError] unless sigma is between 0 and 1000.
   /// Returns a new [Pixer] instance. The original is not modified.
   Pixer blur(double sigma) {
     _checkDisposed();
-    if (sigma < 0) {
-      throw ArgumentError.value(sigma, 'sigma', 'Must be >= 0');
+    if (!(sigma >= 0 && sigma <= 1000)) {
+      throw ArgumentError.value(sigma, 'sigma', 'Must be between 0 and 1000');
     }
     final handle = pixer_blur(_handle, sigma);
     return _fromNativeHandle(handle, 'blur');
@@ -578,7 +589,8 @@ final class Pixer implements ffi.Finalizable {
   /// Returns a new [Pixer] instance. The original is not modified.
   Pixer brightness(int value) {
     _checkDisposed();
-    final handle = pixer_brighten(_handle, value);
+    // FFI would silently truncate a larger value to 32 bits.
+    final handle = pixer_brighten(_handle, value.clamp(-65535, 65535));
     return _fromNativeHandle(handle, 'brightness');
   }
 

@@ -1,6 +1,21 @@
 ## Unreleased
 
 - **Added:** Canvas drawing primitives for composing a thumbnail or diagram from scratch rather than only transforming an existing image: `Pixer.canvas(width, height, {r, g, b, a})`, `Pixer.drawFilledRect(...)`, `Pixer.drawHollowRect(...)`, `PixerFont.fromBytes(bytes)`, `Pixer.drawText(...)`, and `Pixer.measureTextWidth(font, size, text)`. Unlike every other `Pixer` method, the three draw methods mutate the receiver in place rather than returning a new instance — see their doc comments for why. `drawFilledRect`/`drawHollowRect`'s `a` channel alpha-blends with the existing canvas content rather than overwriting it; all three draw methods validate their color channels and dimensions client-side and report `InvalidDimensions` from the native side for a rect whose bounds can't be represented, rather than risking a crash.
+- **Changed:** Images are now rotated and flipped upright according to their EXIF orientation on every load, including scaled loads, and `readMetadataFromFile`/`readMetadataFromMemory` report the upright dimensions. `width` and `height` are therefore swapped for portrait phone photos compared with earlier versions.
+- **Fixed:** Requests needing more than 512 MiB of pixels (`Pixer.canvas`, `resize`, scaled loads) now fail with an exception instead of getting the process killed. `drawText` rejects sizes above 4096.
+- **Fixed:** Invalid or extreme input no longer terminates the process: native panics are returned as errors, `blur` accepts sigma from 0 to 1000, `drawText` accepts up to 4096 characters, and `resize` refuses sizes whose working buffer would not fit.
+- **Fixed:** Every pixel layout encodes to every format (grayscale to GIF previously failed, for example).
+- **Changed:** Images with an embedded color profile (Display P3 phone photos, for example) are converted to sRGB on load, so colors are no longer washed out after re-encoding.
+- **Changed:** Much faster `resize` (SIMD, with alpha premultiplied so transparent pixels no longer tint edges), JPEG encode, WebP decode and GIF encode. Pixel values differ slightly from earlier versions.
+- **Fixed:** ICO output of an image without transparency could not be read back.
+- **Changed:** Downloaded binaries are now verified with SHA-256 instead of MD5.
+- **Fixed:** `grayscale` keeps transparency and bit depth. A color image with alpha now becomes `luminanceAlpha` instead of `luminance`.
+- **Added:** The native library's version is checked before first use; an outdated binary throws a `StateError` saying so.
+- **Fixed:** Very large `brightness` values saturate instead of overflowing or wrapping.
+- **Fixed:** The memory reported to Dart's garbage collector accounts for 16-bit and floating-point pixels.
+- **Fixed:** `drawHollowRect` with a very large size no longer takes seconds.
+- **Fixed:** The image format of a file is detected from its content, so a PNG named `.jpg` loads.
+- **Fixed:** Scaled PNG decode now covers the target in both dimensions, no longer overflows on very large downscales, no longer bleeds the color of transparent pixels into edges, and keeps `tRNS` transparency. The intermediate image it returns is a different size than before.
 
 ## 0.0.8
 

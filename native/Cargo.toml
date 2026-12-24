@@ -21,6 +21,10 @@ image = "0.25.5"
 libc = "0.2.177"
 turbojpeg = "1.4.0"
 png = "0.18.0"
+# SIMD resizing, several times faster than the `image` crate's.
+fast_image_resize = "6.1.0"
+# Converts embedded color profiles to sRGB (already a dependency of `image`).
+moxcms = "0.7"
 # Phase 5 graduated: scaled decode-time WebP is now a real ffi.rs dispatch
 # entry (try_decode_scaled_webp), so this is a normal dependency of the real
 # staticlib/cdylib, not just the `bench` decode_bench tool. Vendors its C
@@ -44,5 +48,6 @@ bench = []
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Unwinding lets `ffi::guard` turn a panic into an error.
+panic = "unwind"
 strip = true

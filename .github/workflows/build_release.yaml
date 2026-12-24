@@ -2,21 +2,71 @@
 name: pixer_prebuild_assets
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   pull_request:
     branches: [main]
     paths:
       - .github/workflows/build_release.yaml
-      - packages/pixer/
+      - native/**
+      - packages/pixer/**
+      - pubspec.yaml
   push:
     tags:
       - "pixer-assets*"
   workflow_dispatch:
 
 jobs:
+  # Fails a mismatched release tag in seconds instead of after the full build.
+  preflight:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/pixer/
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          fetch-depth: 0
+
+      - name: Check release versions
+        if: startsWith(github.ref, 'refs/tags/pixer-assets-v')
+        run: |
+          version=$(sed -n 's/^version: //p' pubspec.yaml)
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF_NAME" = "pixer-assets-v$version" ] \
+            || fail "Tag $GITHUB_REF_NAME does not match pubspec version $version"
+          grep -qx "const version = '$GITHUB_REF_NAME';" lib/src/hook/version.dart \
+            || fail "lib/src/hook/version.dart does not point at $GITHUB_REF_NAME"
+          grep -qxF "## $version" CHANGELOG.md \
+            || fail "CHANGELOG.md has no '## $version' section"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || fail "Release tags must point at a commit on main"
+
+  test:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+
+      - uses: dart-lang/setup-dart@e51d8e571e22473a2ddebf0ef8a2123f0ab2c02c
+        with:
+          sdk: stable
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b
+
+      - run: cargo test --release
+        working-directory: native/
+
+      - run: dart pub get
+
+      - run: dart test
+        working-directory: packages/pixer/
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +83,7 @@ jobs:
 
       - uses: dart-lang/setup-dart@e51d8e571e22473a2ddebf0ef8a2123f0ab2c02c
         with:
-          sdk: main
+          sdk: stable
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -147,6 +197,8 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     defaults:
       run:
