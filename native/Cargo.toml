@@ -44,5 +44,6 @@ bench = []
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Unwinding lets `ffi::guard` turn a panic into an error.
+panic = "unwind"
 strip = true

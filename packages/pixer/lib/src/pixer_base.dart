@@ -577,12 +577,12 @@ final class Pixer implements ffi.Finalizable {
   ///
   /// [sigma] controls the blur strength (higher = more blur).
   /// A value of 0 results in no change.
-  /// Throws [ArgumentError] if sigma is negative.
+  /// Throws [ArgumentError] unless sigma is between 0 and 1000.
   /// Returns a new [Pixer] instance. The original is not modified.
   Pixer blur(double sigma) {
     _checkDisposed();
-    if (sigma < 0) {
-      throw ArgumentError.value(sigma, 'sigma', 'Must be >= 0');
+    if (!(sigma >= 0 && sigma <= 1000)) {
+      throw ArgumentError.value(sigma, 'sigma', 'Must be between 0 and 1000');
     }
     final handle = pixer_blur(_handle, sigma);
     return _fromNativeHandle(handle, 'blur');

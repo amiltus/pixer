@@ -5,9 +5,11 @@ use image::{
 use libwebp_sys::{VP8StatusCode, WEBP_CSP_MODE, WebPDecode, WebPFreeDecBuffer, WebPGetFeatures};
 use turbojpeg::{Decompressor, Image as TjImage, PixelFormat, ScalingFactor};
 use std::{
+    borrow::Cow,
     ffi::{CStr, CString},
     io::{BufRead, Cursor, Seek},
     os::raw::c_char,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     slice,
 };
@@ -215,11 +217,31 @@ const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 /// Largest text size in pixels; glyphs are rasterised into a `size`^2 buffer.
 const MAX_TEXT_SIZE: f32 = 4096.0;
 
+/// Blur cost grows with sigma: 1e5 takes seconds on a 64x64 image and 1e30
+/// exhausts memory.
+const MAX_BLUR_SIGMA: f32 = 1000.0;
+
+/// Longest string one `drawText`/measure call accepts; every glyph is laid out
+/// and rasterised even when it falls outside the canvas.
+const MAX_TEXT_CHARS: usize = 4096;
+
+/// Largest JPEG the scaled decoder opens. A progressive JPEG needs a
+/// coefficient buffer for the *source* size however small the output is, and
+/// libjpeg does not limit it.
+const MAX_SCALED_JPEG_PIXELS: u64 = 250_000_000;
+
 fn fits_in_memory(width: u64, height: u64, bytes_per_pixel: u64) -> bool {
     width
         .checked_mul(height)
         .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
         .is_some_and(|bytes| bytes <= MAX_IMAGE_BYTES)
+}
+
+/// The resizer first builds a `source width x new height` buffer of four
+/// `f32`s per pixel, which can dwarf both the source and the result.
+fn resize_fits(source_width: u32, width: u64, height: u64, bytes_per_pixel: u64) -> bool {
+    fits_in_memory(width, height, bytes_per_pixel)
+        && fits_in_memory(source_width.into(), height, 16)
 }
 
 /// Decodes under the default memory limits, then rotates or flips the pixels
@@ -360,6 +382,40 @@ fn write_to_webp_lossy(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, Image
     Ok(bytes)
 }
 
+/// Converts pixel layouts that `format`'s encoder rejects into one it takes.
+fn encodable(img: &DynamicImage, format: ImageFormat) -> Cow<'_, DynamicImage> {
+    use image::ColorType as C;
+    let color = img.color();
+    let float = matches!(color, C::Rgb32F | C::Rgba32F);
+    match format {
+        ImageFormat::Gif if !matches!(color, C::Rgb8 | C::Rgba8) => Cow::Owned(if color.has_alpha() {
+            DynamicImage::ImageRgba8(img.to_rgba8())
+        } else {
+            DynamicImage::ImageRgb8(img.to_rgb8())
+        }),
+        ImageFormat::Ico if float => Cow::Owned(DynamicImage::ImageRgba8(img.to_rgba8())),
+        ImageFormat::Png if float => Cow::Owned(if color.has_alpha() {
+            DynamicImage::ImageRgba16(img.to_rgba16())
+        } else {
+            DynamicImage::ImageRgb16(img.to_rgb16())
+        }),
+        ImageFormat::Tiff if color == C::La8 => {
+            Cow::Owned(DynamicImage::ImageRgba8(img.to_rgba8()))
+        }
+        ImageFormat::Tiff if color == C::La16 => {
+            Cow::Owned(DynamicImage::ImageRgba16(img.to_rgba16()))
+        }
+        _ => Cow::Borrowed(img),
+    }
+}
+
+/// Turns a panic into `fallback`. A panic that unwinds out of an `extern "C"`
+/// function aborts the host process, so every fallible export runs inside this.
+/// Running out of memory still aborts, hence `fits_in_memory`.
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
 // ============================================================================
 // Memory Management
 // ============================================================================
@@ -402,30 +458,34 @@ pub extern "C" fn pixer_free(handle: *mut ImageHandle) {
 /// Returns null on error
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_load(path: *const c_char) -> *mut ImageHandle {
-    if path.is_null() {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if path.is_null() {
+            return std::ptr::null_mut();
+        }
 
-    match cstr_to_str(path)
-        .and_then(|p| open_upright(&p).map_err(|_| ImageErrorCode::InvalidPath))
-    {
-        Ok(img) => into_handle(img),
-        Err(_) => std::ptr::null_mut(),
-    }
+        match cstr_to_str(path)
+            .and_then(|p| open_upright(&p).map_err(|_| ImageErrorCode::InvalidPath))
+        {
+            Ok(img) => into_handle(img),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Load an image from memory buffer
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_load_from_memory(data: *const u8, len: usize) -> *mut ImageHandle {
-    if data.is_null() || len == 0 {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() || len == 0 {
+            return std::ptr::null_mut();
+        }
 
-    let buffer = unsafe { slice::from_raw_parts(data, len) };
-    match load_upright(buffer) {
-        Ok(img) => into_handle(img),
-        Err(_) => std::ptr::null_mut(),
-    }
+        let buffer = unsafe { slice::from_raw_parts(data, len) };
+        match load_upright(buffer) {
+            Ok(img) => into_handle(img),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Load an image from memory with specific format
@@ -435,16 +495,18 @@ pub extern "C" fn pixer_load_from_memory_with_format(
     len: usize,
     format: ImageFormatEnum,
 ) -> *mut ImageHandle {
-    if data.is_null() || len == 0 {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() || len == 0 {
+            return std::ptr::null_mut();
+        }
 
-    let buffer = unsafe { slice::from_raw_parts(data, len) };
+        let buffer = unsafe { slice::from_raw_parts(data, len) };
 
-    match load_upright_with_format(buffer, format.to_image_format()) {
-        Ok(img) => into_handle(img),
-        Err(_) => std::ptr::null_mut(),
-    }
+        match load_upright_with_format(buffer, format.to_image_format()) {
+            Ok(img) => into_handle(img),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Load an image from a file path with error code output
@@ -453,22 +515,25 @@ pub extern "C" fn pixer_load_with_error(
     path: *const c_char,
     out_error: *mut ImageErrorCode,
 ) -> *mut ImageHandle {
-    if path.is_null() {
-        set_error(out_error, ImageErrorCode::InvalidPointer);
-        return std::ptr::null_mut();
-    }
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(std::ptr::null_mut(), || {
+        if path.is_null() {
+            set_error(out_error, ImageErrorCode::InvalidPointer);
+            return std::ptr::null_mut();
+        }
 
-    match cstr_to_str(path).and_then(|p| open_upright(&p).map_err(|e| error_to_code(&e)))
-    {
-        Ok(img) => {
-            set_error(out_error, ImageErrorCode::Success);
-            into_handle(img)
+        match cstr_to_str(path).and_then(|p| open_upright(&p).map_err(|e| error_to_code(&e)))
+        {
+            Ok(img) => {
+                set_error(out_error, ImageErrorCode::Success);
+                into_handle(img)
+            }
+            Err(code) => {
+                set_error(out_error, code);
+                std::ptr::null_mut()
+            }
         }
-        Err(code) => {
-            set_error(out_error, code);
-            std::ptr::null_mut()
-        }
-    }
+    })
 }
 
 /// Load an image from memory buffer with error code output
@@ -478,23 +543,26 @@ pub extern "C" fn pixer_load_from_memory_with_error(
     len: usize,
     out_error: *mut ImageErrorCode,
 ) -> *mut ImageHandle {
-    if data.is_null() || len == 0 {
-        set_error(out_error, ImageErrorCode::InvalidPointer);
-        return std::ptr::null_mut();
-    }
-
-    let buffer = unsafe { slice::from_raw_parts(data, len) };
-
-    match load_upright(buffer) {
-        Ok(img) => {
-            set_error(out_error, ImageErrorCode::Success);
-            into_handle(img)
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() || len == 0 {
+            set_error(out_error, ImageErrorCode::InvalidPointer);
+            return std::ptr::null_mut();
         }
-        Err(e) => {
-            set_error(out_error, error_to_code(&e));
-            std::ptr::null_mut()
+
+        let buffer = unsafe { slice::from_raw_parts(data, len) };
+
+        match load_upright(buffer) {
+            Ok(img) => {
+                set_error(out_error, ImageErrorCode::Success);
+                into_handle(img)
+            }
+            Err(e) => {
+                set_error(out_error, error_to_code(&e));
+                std::ptr::null_mut()
+            }
         }
-    }
+    })
 }
 
 /// Load an image from memory with specific format and error code output
@@ -505,23 +573,26 @@ pub extern "C" fn pixer_load_from_memory_with_format_and_error(
     format: ImageFormatEnum,
     out_error: *mut ImageErrorCode,
 ) -> *mut ImageHandle {
-    if data.is_null() || len == 0 {
-        set_error(out_error, ImageErrorCode::InvalidPointer);
-        return std::ptr::null_mut();
-    }
-
-    let buffer = unsafe { slice::from_raw_parts(data, len) };
-
-    match load_upright_with_format(buffer, format.to_image_format()) {
-        Ok(img) => {
-            set_error(out_error, ImageErrorCode::Success);
-            into_handle(img)
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() || len == 0 {
+            set_error(out_error, ImageErrorCode::InvalidPointer);
+            return std::ptr::null_mut();
         }
-        Err(e) => {
-            set_error(out_error, error_to_code(&e));
-            std::ptr::null_mut()
+
+        let buffer = unsafe { slice::from_raw_parts(data, len) };
+
+        match load_upright_with_format(buffer, format.to_image_format()) {
+            Ok(img) => {
+                set_error(out_error, ImageErrorCode::Success);
+                into_handle(img)
+            }
+            Err(e) => {
+                set_error(out_error, error_to_code(&e));
+                std::ptr::null_mut()
+            }
         }
-    }
+    })
 }
 
 /// Picks the smallest TurboJPEG scaling factor whose output is still at
@@ -562,6 +633,9 @@ fn pick_scaling_factor(src_width: usize, src_height: usize, target_width: u32, t
 fn try_decode_scaled_jpeg(bytes: &[u8], target_width: u32, target_height: u32) -> Option<DynamicImage> {
     let mut decompressor = Decompressor::new().ok()?;
     let header = decompressor.read_header(bytes).ok()?;
+    if header.width as u64 * header.height as u64 > MAX_SCALED_JPEG_PIXELS {
+        return None;
+    }
     let factor = pick_scaling_factor(header.width, header.height, target_width, target_height);
     decompressor.set_scaling_factor(factor).ok()?;
 
@@ -893,27 +967,30 @@ pub extern "C" fn pixer_load_scaled_from_memory_with_error(
     target_height: u32,
     out_error: *mut ImageErrorCode,
 ) -> *mut ImageHandle {
-    if data.is_null() || len == 0 {
-        set_error(out_error, ImageErrorCode::InvalidPointer);
-        return std::ptr::null_mut();
-    }
-    let buffer = unsafe { slice::from_raw_parts(data, len) };
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() || len == 0 {
+            set_error(out_error, ImageErrorCode::InvalidPointer);
+            return std::ptr::null_mut();
+        }
+        let buffer = unsafe { slice::from_raw_parts(data, len) };
 
-    if let Some(img) = try_decode_scaled(buffer, target_width, target_height) {
-        set_error(out_error, ImageErrorCode::Success);
-        return into_handle(img);
-    }
-
-    match load_upright(buffer) {
-        Ok(img) => {
+        if let Some(img) = try_decode_scaled(buffer, target_width, target_height) {
             set_error(out_error, ImageErrorCode::Success);
-            into_handle(img)
+            return into_handle(img);
         }
-        Err(e) => {
-            set_error(out_error, error_to_code(&e));
-            std::ptr::null_mut()
+
+        match load_upright(buffer) {
+            Ok(img) => {
+                set_error(out_error, ImageErrorCode::Success);
+                into_handle(img)
+            }
+            Err(e) => {
+                set_error(out_error, error_to_code(&e));
+                std::ptr::null_mut()
+            }
         }
-    }
+    })
 }
 
 /// File-path counterpart of [`pixer_load_scaled_from_memory_with_error`].
@@ -924,31 +1001,34 @@ pub extern "C" fn pixer_load_scaled_from_file_with_error(
     target_height: u32,
     out_error: *mut ImageErrorCode,
 ) -> *mut ImageHandle {
-    let path_str = match cstr_to_str(path) {
-        Ok(p) => p,
-        Err(code) => {
-            set_error(out_error, code);
-            return std::ptr::null_mut();
-        }
-    };
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(std::ptr::null_mut(), || {
+        let path_str = match cstr_to_str(path) {
+            Ok(p) => p,
+            Err(code) => {
+                set_error(out_error, code);
+                return std::ptr::null_mut();
+            }
+        };
 
-    if let Ok(bytes) = std::fs::read(&path_str) {
-        if let Some(img) = try_decode_scaled(&bytes, target_width, target_height) {
-            set_error(out_error, ImageErrorCode::Success);
-            return into_handle(img);
+        if let Ok(bytes) = std::fs::read(&path_str) {
+            if let Some(img) = try_decode_scaled(&bytes, target_width, target_height) {
+                set_error(out_error, ImageErrorCode::Success);
+                return into_handle(img);
+            }
         }
-    }
 
-    match open_upright(&path_str) {
-        Ok(img) => {
-            set_error(out_error, ImageErrorCode::Success);
-            into_handle(img)
+        match open_upright(&path_str) {
+            Ok(img) => {
+                set_error(out_error, ImageErrorCode::Success);
+                into_handle(img)
+            }
+            Err(e) => {
+                set_error(out_error, error_to_code(&e));
+                std::ptr::null_mut()
+            }
         }
-        Err(e) => {
-            set_error(out_error, error_to_code(&e));
-            std::ptr::null_mut()
-        }
-    }
+    })
 }
 
 /// Read image metadata from a file path without decoding pixel data
@@ -958,30 +1038,33 @@ pub extern "C" fn pixer_read_metadata_from_file_with_error(
     out_metadata: *mut ImageMetadata,
     out_error: *mut ImageErrorCode,
 ) -> ImageErrorCode {
-    if path.is_null() || out_metadata.is_null() {
-        set_error(out_error, ImageErrorCode::InvalidPointer);
-        return ImageErrorCode::InvalidPointer;
-    }
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(ImageErrorCode::Unknown, || {
+        if path.is_null() || out_metadata.is_null() {
+            set_error(out_error, ImageErrorCode::InvalidPointer);
+            return ImageErrorCode::InvalidPointer;
+        }
 
-    let result = cstr_to_str(path).and_then(|p| {
-        ImageReader::open(Path::new(&p))
-            .map_err(|_| ImageErrorCode::IoError)
-            .and_then(read_metadata_from_reader)
-    });
+        let result = cstr_to_str(path).and_then(|p| {
+            ImageReader::open(Path::new(&p))
+                .map_err(|_| ImageErrorCode::IoError)
+                .and_then(read_metadata_from_reader)
+        });
 
-    match result {
-        Ok(metadata) => {
-            unsafe {
-                *out_metadata = metadata;
+        match result {
+            Ok(metadata) => {
+                unsafe {
+                    *out_metadata = metadata;
+                }
+                set_error(out_error, ImageErrorCode::Success);
+                ImageErrorCode::Success
             }
-            set_error(out_error, ImageErrorCode::Success);
-            ImageErrorCode::Success
+            Err(code) => {
+                set_error(out_error, code);
+                code
+            }
         }
-        Err(code) => {
-            set_error(out_error, code);
-            code
-        }
-    }
+    })
 }
 
 /// Read image metadata from memory without decoding pixel data
@@ -992,26 +1075,29 @@ pub extern "C" fn pixer_read_metadata_from_memory_with_error(
     out_metadata: *mut ImageMetadata,
     out_error: *mut ImageErrorCode,
 ) -> ImageErrorCode {
-    if data.is_null() || len == 0 || out_metadata.is_null() {
-        set_error(out_error, ImageErrorCode::InvalidPointer);
-        return ImageErrorCode::InvalidPointer;
-    }
+    set_error(out_error, ImageErrorCode::Unknown);
+    guard(ImageErrorCode::Unknown, || {
+        if data.is_null() || len == 0 || out_metadata.is_null() {
+            set_error(out_error, ImageErrorCode::InvalidPointer);
+            return ImageErrorCode::InvalidPointer;
+        }
 
-    let buffer = unsafe { slice::from_raw_parts(data, len) };
-    let cursor = Cursor::new(buffer);
-    match read_metadata_from_reader(ImageReader::new(cursor)) {
-        Ok(metadata) => {
-            unsafe {
-                *out_metadata = metadata;
+        let buffer = unsafe { slice::from_raw_parts(data, len) };
+        let cursor = Cursor::new(buffer);
+        match read_metadata_from_reader(ImageReader::new(cursor)) {
+            Ok(metadata) => {
+                unsafe {
+                    *out_metadata = metadata;
+                }
+                set_error(out_error, ImageErrorCode::Success);
+                ImageErrorCode::Success
             }
-            set_error(out_error, ImageErrorCode::Success);
-            ImageErrorCode::Success
+            Err(code) => {
+                set_error(out_error, code);
+                code
+            }
         }
-        Err(code) => {
-            set_error(out_error, code);
-            code
-        }
-    }
+    })
 }
 
 // ============================================================================
@@ -1021,18 +1107,27 @@ pub extern "C" fn pixer_read_metadata_from_memory_with_error(
 /// Save an image to a file path
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_save(handle: *const ImageHandle, path: *const c_char) -> ImageErrorCode {
-    if path.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
-
-    with_image(handle, |img| {
-        match cstr_to_str(path).and_then(|p| img.save(Path::new(&p)).map_err(|e| error_to_code(&e)))
-        {
-            Ok(_) => ImageErrorCode::Success,
-            Err(code) => code,
+    guard(ImageErrorCode::Unknown, || {
+        if path.is_null() {
+            return ImageErrorCode::InvalidPointer;
         }
+
+        with_image(handle, |img| {
+            match cstr_to_str(path).and_then(|p| {
+                let path = Path::new(&p);
+                let img = match ImageFormat::from_path(path) {
+                    Ok(format) => encodable(img, format),
+                    Err(_) => Cow::Borrowed(img),
+                };
+                img.save(path).map_err(|e| error_to_code(&e))
+            })
+            {
+                Ok(_) => ImageErrorCode::Success,
+                Err(code) => code,
+            }
+        })
+        .unwrap_or(ImageErrorCode::InvalidPointer)
     })
-    .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
 /// Write an image to a buffer in the specified format
@@ -1044,24 +1139,28 @@ pub extern "C" fn pixer_write_to(
     out_data: *mut *mut u8,
     out_len: *mut usize,
 ) -> ImageErrorCode {
-    if out_data.is_null() || out_len.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
-
-    with_image(handle, |img| {
-        match {
-            let mut cursor = std::io::Cursor::new(Vec::new());
-            img.write_to(&mut cursor, format.to_image_format())
-                .map(|_| cursor.into_inner())
-        } {
-            Ok(buffer) => {
-                buffer_output(buffer, out_data, out_len);
-                ImageErrorCode::Success
-            }
-            Err(e) => error_to_code(&e),
+    guard(ImageErrorCode::Unknown, || {
+        if out_data.is_null() || out_len.is_null() {
+            return ImageErrorCode::InvalidPointer;
         }
+
+        with_image(handle, |img| {
+            match {
+                let mut cursor = std::io::Cursor::new(Vec::new());
+                let format = format.to_image_format();
+                encodable(img, format)
+                    .write_to(&mut cursor, format)
+                    .map(|_| cursor.into_inner())
+            } {
+                Ok(buffer) => {
+                    buffer_output(buffer, out_data, out_len);
+                    ImageErrorCode::Success
+                }
+                Err(e) => error_to_code(&e),
+            }
+        })
+        .unwrap_or(ImageErrorCode::InvalidPointer)
     })
-    .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
 /// Write an image to a JPEG buffer with the specified quality.
@@ -1077,24 +1176,26 @@ pub extern "C" fn pixer_write_to_with_quality(
     out_data: *mut *mut u8,
     out_len: *mut usize,
 ) -> ImageErrorCode {
-    if out_data.is_null() || out_len.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
-
-    if !matches!(format, ImageFormatEnum::Jpeg) || !(1..=100).contains(&quality) {
-        return ImageErrorCode::InvalidParameter;
-    }
-
-    with_image(handle, |img| {
-        match write_to_jpeg_with_quality(img, quality) {
-            Ok(buffer) => {
-                buffer_output(buffer, out_data, out_len);
-                ImageErrorCode::Success
-            }
-            Err(e) => error_to_code(&e),
+    guard(ImageErrorCode::Unknown, || {
+        if out_data.is_null() || out_len.is_null() {
+            return ImageErrorCode::InvalidPointer;
         }
+
+        if !matches!(format, ImageFormatEnum::Jpeg) || !(1..=100).contains(&quality) {
+            return ImageErrorCode::InvalidParameter;
+        }
+
+        with_image(handle, |img| {
+            match write_to_jpeg_with_quality(img, quality) {
+                Ok(buffer) => {
+                    buffer_output(buffer, out_data, out_len);
+                    ImageErrorCode::Success
+                }
+                Err(e) => error_to_code(&e),
+            }
+        })
+        .unwrap_or(ImageErrorCode::InvalidPointer)
     })
-    .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
 /// Write an image to a *lossy* WebP buffer with the specified quality, via
@@ -1118,22 +1219,24 @@ pub extern "C" fn pixer_write_to_webp_lossy(
     out_data: *mut *mut u8,
     out_len: *mut usize,
 ) -> ImageErrorCode {
-    if out_data.is_null() || out_len.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
-
-    if quality > 100 {
-        return ImageErrorCode::InvalidParameter;
-    }
-
-    with_image(handle, |img| match write_to_webp_lossy(img, quality) {
-        Ok(buffer) => {
-            buffer_output(buffer, out_data, out_len);
-            ImageErrorCode::Success
+    guard(ImageErrorCode::Unknown, || {
+        if out_data.is_null() || out_len.is_null() {
+            return ImageErrorCode::InvalidPointer;
         }
-        Err(code) => code,
+
+        if quality > 100 {
+            return ImageErrorCode::InvalidParameter;
+        }
+
+        with_image(handle, |img| match write_to_webp_lossy(img, quality) {
+            Ok(buffer) => {
+                buffer_output(buffer, out_data, out_len);
+                ImageErrorCode::Success
+            }
+            Err(code) => code,
+        })
+        .unwrap_or(ImageErrorCode::InvalidPointer)
     })
-    .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
 // ============================================================================
@@ -1146,18 +1249,20 @@ pub extern "C" fn pixer_get_metadata(
     handle: *const ImageHandle,
     out_metadata: *mut ImageMetadata,
 ) -> ImageErrorCode {
-    if out_metadata.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
+    guard(ImageErrorCode::Unknown, || {
+        if out_metadata.is_null() {
+            return ImageErrorCode::InvalidPointer;
+        }
 
-    let Some(metadata) = with_image(handle, get_metadata) else {
-        return ImageErrorCode::InvalidPointer;
-    };
+        let Some(metadata) = with_image(handle, get_metadata) else {
+            return ImageErrorCode::InvalidPointer;
+        };
 
-    unsafe {
-        *out_metadata = metadata;
-    }
-    ImageErrorCode::Success
+        unsafe {
+            *out_metadata = metadata;
+        }
+        ImageErrorCode::Success
+    })
 }
 
 // ============================================================================
@@ -1177,24 +1282,27 @@ pub extern "C" fn pixer_resize(
     height: u32,
     filter: FilterTypeEnum,
 ) -> *mut ImageHandle {
-    if width == 0 || height == 0 {
-        return std::ptr::null_mut();
-    }
-
-    with_image(handle, |img| {
-        // The size `DynamicImage::resize` will produce inside these bounds.
-        let ratio = f64::min(
-            f64::from(width) / f64::from(img.width()),
-            f64::from(height) / f64::from(img.height()),
-        );
-        let fitted = |side: u32| ((f64::from(side) * ratio).round() as u64).max(1);
-        let pixel = u64::from(img.color().bytes_per_pixel());
-        if !fits_in_memory(fitted(img.width()), fitted(img.height()), pixel) {
+    guard(std::ptr::null_mut(), || {
+        if width == 0 || height == 0 {
             return std::ptr::null_mut();
         }
-        into_handle(img.resize(width, height, filter.to_filter_type()))
+
+        with_image(handle, |img| {
+            // The size `DynamicImage::resize` will produce inside these bounds.
+            let ratio = f64::min(
+                f64::from(width) / f64::from(img.width()),
+                f64::from(height) / f64::from(img.height()),
+            );
+            let fitted = |side: u32| ((f64::from(side) * ratio).round() as u64).max(1);
+            let pixel = u64::from(img.color().bytes_per_pixel());
+            let (new_width, new_height) = (fitted(img.width()), fitted(img.height()));
+            if !resize_fits(img.width(), new_width, new_height, pixel) {
+                return std::ptr::null_mut();
+            }
+            into_handle(img.resize(width, height, filter.to_filter_type()))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Resize the image to exactly `width` x `height`, ignoring aspect ratio.
@@ -1207,18 +1315,20 @@ pub extern "C" fn pixer_resize_exact(
     height: u32,
     filter: FilterTypeEnum,
 ) -> *mut ImageHandle {
-    if width == 0 || height == 0 {
-        return std::ptr::null_mut();
-    }
-
-    with_image(handle, |img| {
-        let pixel = u64::from(img.color().bytes_per_pixel());
-        if !fits_in_memory(width.into(), height.into(), pixel) {
+    guard(std::ptr::null_mut(), || {
+        if width == 0 || height == 0 {
             return std::ptr::null_mut();
         }
-        into_handle(img.resize_exact(width, height, filter.to_filter_type()))
+
+        with_image(handle, |img| {
+            let pixel = u64::from(img.color().bytes_per_pixel());
+            if !resize_fits(img.width(), width.into(), height.into(), pixel) {
+                return std::ptr::null_mut();
+            }
+            into_handle(img.resize_exact(width, height, filter.to_filter_type()))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Crop an image (immutable)
@@ -1230,55 +1340,67 @@ pub extern "C" fn pixer_crop_imm(
     width: u32,
     height: u32,
 ) -> *mut ImageHandle {
-    if width == 0 || height == 0 {
-        return std::ptr::null_mut();
-    }
-
-    with_image(handle, |img| {
-        let Some(max_x) = x.checked_add(width) else {
-            return std::ptr::null_mut();
-        };
-        let Some(max_y) = y.checked_add(height) else {
-            return std::ptr::null_mut();
-        };
-
-        if max_x > img.width() || max_y > img.height() {
+    guard(std::ptr::null_mut(), || {
+        if width == 0 || height == 0 {
             return std::ptr::null_mut();
         }
 
-        into_handle(img.crop_imm(x, y, width, height))
+        with_image(handle, |img| {
+            let Some(max_x) = x.checked_add(width) else {
+                return std::ptr::null_mut();
+            };
+            let Some(max_y) = y.checked_add(height) else {
+                return std::ptr::null_mut();
+            };
+
+            if max_x > img.width() || max_y > img.height() {
+                return std::ptr::null_mut();
+            }
+
+            into_handle(img.crop_imm(x, y, width, height))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Rotate an image 90 degrees clockwise
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_rotate90(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| into_handle(img.rotate90())).unwrap_or(std::ptr::null_mut())
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| into_handle(img.rotate90())).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Rotate an image 180 degrees
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_rotate180(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| into_handle(img.rotate180())).unwrap_or(std::ptr::null_mut())
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| into_handle(img.rotate180())).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Rotate an image 270 degrees clockwise
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_rotate270(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| into_handle(img.rotate270())).unwrap_or(std::ptr::null_mut())
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| into_handle(img.rotate270())).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Flip an image horizontally
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_fliph(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| into_handle(img.fliph())).unwrap_or(std::ptr::null_mut())
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| into_handle(img.fliph())).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Flip an image vertically
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_flipv(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| into_handle(img.flipv())).unwrap_or(std::ptr::null_mut())
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| into_handle(img.flipv())).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 // ============================================================================
@@ -1290,11 +1412,18 @@ pub extern "C" fn pixer_flipv(handle: *const ImageHandle) -> *mut ImageHandle {
 /// `sigma` must be finite and `>= 0`. `sigma == 0` returns an unchanged copy.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_blur(handle: *const ImageHandle, sigma: f32) -> *mut ImageHandle {
-    if !sigma.is_finite() || sigma < 0.0 {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if !(0.0..=MAX_BLUR_SIGMA).contains(&sigma) {
+            return std::ptr::null_mut();
+        }
 
-    with_image(handle, |img| into_handle(img.blur(sigma))).unwrap_or(std::ptr::null_mut())
+        // Far below a tenth of a pixel the kernel degenerates (it returns an
+        // empty image, or panics), while the correct result is the input.
+        with_image(handle, |img| {
+            into_handle(if sigma < 0.1 { img.clone() } else { img.blur(sigma) })
+        })
+        .unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Add `value` to every channel of every pixel.
@@ -1304,7 +1433,9 @@ pub extern "C" fn pixer_blur(handle: *const ImageHandle, sigma: f32) -> *mut Ima
 /// larger magnitudes simply saturate.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_brighten(handle: *const ImageHandle, value: i32) -> *mut ImageHandle {
-    with_image(handle, |img| into_handle(img.brighten(value))).unwrap_or(std::ptr::null_mut())
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| into_handle(img.brighten(value))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Adjust contrast around the midpoint.
@@ -1313,31 +1444,37 @@ pub extern "C" fn pixer_brighten(handle: *const ImageHandle, value: i32) -> *mut
 /// negative values decrease it. `c` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_adjust_contrast(handle: *const ImageHandle, c: f32) -> *mut ImageHandle {
-    if !c.is_finite() {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if !c.is_finite() {
+            return std::ptr::null_mut();
+        }
 
-    with_image(handle, |img| into_handle(img.adjust_contrast(c))).unwrap_or(std::ptr::null_mut())
+        with_image(handle, |img| into_handle(img.adjust_contrast(c))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Convert to grayscale
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_grayscale(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| {
-        into_handle(DynamicImage::ImageLuma8(img.to_luma8()))
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| {
+            into_handle(DynamicImage::ImageLuma8(img.to_luma8()))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Invert colors (returns new image)
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_invert(handle: *const ImageHandle) -> *mut ImageHandle {
-    with_image(handle, |img| {
-        let mut cloned = img.clone();
-        cloned.invert();
-        into_handle(cloned)
+    guard(std::ptr::null_mut(), || {
+        with_image(handle, |img| {
+            let mut cloned = img.clone();
+            cloned.invert();
+            into_handle(cloned)
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 // ============================================================================
@@ -1467,12 +1604,14 @@ pub extern "C" fn pixer_canvas_new(
     b: u8,
     a: u8,
 ) -> *mut ImageHandle {
-    if width == 0 || height == 0 || !fits_in_memory(width.into(), height.into(), 4) {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if width == 0 || height == 0 || !fits_in_memory(width.into(), height.into(), 4) {
+            return std::ptr::null_mut();
+        }
 
-    let buf = image::RgbaImage::from_pixel(width, height, image::Rgba([r, g, b, a]));
-    into_handle(DynamicImage::ImageRgba8(buf))
+        let buf = image::RgbaImage::from_pixel(width, height, image::Rgba([r, g, b, a]));
+        into_handle(DynamicImage::ImageRgba8(buf))
+    })
 }
 
 /// Draw a filled rectangle onto `handle` in place. `a` alpha-blends with
@@ -1495,23 +1634,25 @@ pub extern "C" fn pixer_draw_filled_rect(
     b: u8,
     a: u8,
 ) -> ImageErrorCode {
-    if handle.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
-    if width == 0 || height == 0 {
-        return ImageErrorCode::Success;
-    }
-    let Some(rect) = checked_rect(x, y, width, height) else {
-        return ImageErrorCode::InvalidDimensions;
-    };
+    guard(ImageErrorCode::Unknown, || {
+        if handle.is_null() {
+            return ImageErrorCode::InvalidPointer;
+        }
+        if width == 0 || height == 0 {
+            return ImageErrorCode::Success;
+        }
+        let Some(rect) = checked_rect(x, y, width, height) else {
+            return ImageErrorCode::InvalidDimensions;
+        };
 
-    with_image_mut(handle, |img| {
-        draw_on_rgba_blended(img, |buf| {
-            imageproc::drawing::draw_filled_rect_mut(buf, rect, image::Rgba([r, g, b, a]));
-        });
-        ImageErrorCode::Success
+        with_image_mut(handle, |img| {
+            draw_on_rgba_blended(img, |buf| {
+                imageproc::drawing::draw_filled_rect_mut(buf, rect, image::Rgba([r, g, b, a]));
+            });
+            ImageErrorCode::Success
+        })
+        .unwrap_or(ImageErrorCode::InvalidPointer)
     })
-    .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
 /// Draw a 1px rectangle outline onto `handle` in place. `a` alpha-blends
@@ -1536,23 +1677,40 @@ pub extern "C" fn pixer_draw_hollow_rect(
     b: u8,
     a: u8,
 ) -> ImageErrorCode {
-    if handle.is_null() {
-        return ImageErrorCode::InvalidPointer;
-    }
-    if width == 0 || height == 0 {
-        return ImageErrorCode::Success;
-    }
-    let Some(rect) = checked_rect(x, y, width, height) else {
-        return ImageErrorCode::InvalidDimensions;
-    };
+    guard(ImageErrorCode::Unknown, || {
+        if handle.is_null() {
+            return ImageErrorCode::InvalidPointer;
+        }
+        if width == 0 || height == 0 {
+            return ImageErrorCode::Success;
+        }
+        let Some(rect) = checked_rect(x, y, width, height) else {
+            return ImageErrorCode::InvalidDimensions;
+        };
 
-    with_image_mut(handle, |img| {
-        draw_on_rgba_blended(img, |buf| {
-            imageproc::drawing::draw_hollow_rect_mut(buf, rect, image::Rgba([r, g, b, a]));
-        });
-        ImageErrorCode::Success
+        with_image_mut(handle, |img| {
+            draw_on_rgba_blended(img, |buf| {
+                // Four 1px fills, which are clipped to the canvas first;
+                // `draw_hollow_rect_mut` walks the whole outline however far
+                // off the canvas it goes. Corners are painted only once.
+                let (left, top) = (rect.left(), rect.top());
+                let (right, bottom) = (rect.right(), rect.bottom());
+                let inner = height.saturating_sub(2);
+                let edges = [
+                    Some((left, top, width, 1)),
+                    (height > 1).then_some((left, bottom, width, 1)),
+                    (inner > 0).then(|| (left, top + 1, 1, inner)),
+                    (inner > 0 && width > 1).then(|| (right, top + 1, 1, inner)),
+                ];
+                for (x, y, w, h) in edges.into_iter().flatten() {
+                    let edge = imageproc::rect::Rect::at(x, y).of_size(w, h);
+                    imageproc::drawing::draw_filled_rect_mut(buf, edge, image::Rgba([r, g, b, a]));
+                }
+            });
+            ImageErrorCode::Success
+        })
+        .unwrap_or(ImageErrorCode::InvalidPointer)
     })
-    .unwrap_or(ImageErrorCode::InvalidPointer)
 }
 
 #[repr(C)]
@@ -1572,15 +1730,17 @@ pub struct FontHandle {
 /// one reads out of bounds (undefined behavior), not a graceful null return.
 #[unsafe(no_mangle)]
 pub extern "C" fn pixer_font_load_from_memory(data: *const u8, len: usize) -> *mut FontHandle {
-    if data.is_null() || len == 0 {
-        return std::ptr::null_mut();
-    }
+    guard(std::ptr::null_mut(), || {
+        if data.is_null() || len == 0 {
+            return std::ptr::null_mut();
+        }
 
-    let bytes = unsafe { slice::from_raw_parts(data, len) }.to_vec();
-    match ab_glyph::FontArc::try_from_vec(bytes) {
-        Ok(font) => Box::into_raw(Box::new(font)) as *mut FontHandle,
-        Err(_) => std::ptr::null_mut(),
-    }
+        let bytes = unsafe { slice::from_raw_parts(data, len) }.to_vec();
+        match ab_glyph::FontArc::try_from_vec(bytes) {
+            Ok(font) => Box::into_raw(Box::new(font)) as *mut FontHandle,
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Free a font handle returned by `pixer_font_load_from_memory`.
@@ -1623,34 +1783,40 @@ pub extern "C" fn pixer_draw_text(
     a: u8,
     text: *const c_char,
 ) -> ImageErrorCode {
-    if !size.is_finite() || size <= 0.0 || size > MAX_TEXT_SIZE {
-        return ImageErrorCode::InvalidParameter;
-    }
-    let text = match cstr_to_str(text) {
-        Ok(s) => s,
-        Err(_) => return ImageErrorCode::InvalidPath,
-    };
+    guard(ImageErrorCode::Unknown, || {
+        if !size.is_finite() || size <= 0.0 || size > MAX_TEXT_SIZE {
+            return ImageErrorCode::InvalidParameter;
+        }
+        let text = match cstr_to_str(text) {
+            Ok(s) => s,
+            Err(_) => return ImageErrorCode::InvalidPath,
+        };
 
-    let drew = with_font(font, |font| {
-        with_image_mut(handle, |img| {
-            draw_on_rgba(img, |buf| {
-                imageproc::drawing::draw_text_mut(
-                    buf,
-                    image::Rgba([r, g, b, a]),
-                    x,
-                    y,
-                    ab_glyph::PxScale::from(size),
-                    font,
-                    &text,
-                );
-            });
-        })
-    });
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return ImageErrorCode::InvalidParameter;
+        }
 
-    match drew {
-        Some(Some(())) => ImageErrorCode::Success,
-        _ => ImageErrorCode::InvalidPointer,
-    }
+        let drew = with_font(font, |font| {
+            with_image_mut(handle, |img| {
+                draw_on_rgba(img, |buf| {
+                    imageproc::drawing::draw_text_mut(
+                        buf,
+                        image::Rgba([r, g, b, a]),
+                        x,
+                        y,
+                        ab_glyph::PxScale::from(size),
+                        font,
+                        &text,
+                    );
+                });
+            })
+        });
+
+        match drew {
+            Some(Some(())) => ImageErrorCode::Success,
+            _ => ImageErrorCode::InvalidPointer,
+        }
+    })
 }
 
 /// Measure the width in pixels that `text` would occupy if drawn at `size`
@@ -1666,21 +1832,27 @@ pub extern "C" fn pixer_measure_text_width(
     size: f32,
     text: *const c_char,
 ) -> f32 {
-    if !size.is_finite() || size <= 0.0 {
-        return 0.0;
-    }
-    let Ok(text) = cstr_to_str(text) else {
-        return 0.0;
-    };
+    guard(0.0, || {
+        if !size.is_finite() || size <= 0.0 {
+            return 0.0;
+        }
+        let Ok(text) = cstr_to_str(text) else {
+            return 0.0;
+        };
+        if text.chars().count() > MAX_TEXT_CHARS {
+            // Too long to draw, so it never "fits".
+            return f32::INFINITY;
+        }
 
-    with_font(font, |font| {
-        use ab_glyph::{Font, ScaleFont};
-        let scaled = font.as_scaled(size);
-        text.chars()
-            .map(|c| scaled.h_advance(scaled.glyph_id(c)))
-            .sum()
+        with_font(font, |font| {
+            use ab_glyph::{Font, ScaleFont};
+            let scaled = font.as_scaled(size);
+            text.chars()
+                .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+                .sum()
+        })
+        .unwrap_or(0.0)
     })
-    .unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -2402,4 +2574,103 @@ mod tests {
             pixer_free(handle);
         }
     }
+
+    #[test]
+    fn resize_refuses_a_working_buffer_that_would_not_fit() {
+        let thin = pixer_canvas_new(20_000, 1, 0, 0, 0, 0);
+        assert!(pixer_resize_exact(thin, 1, 100_000_000, FilterTypeEnum::Nearest).is_null());
+        pixer_free(thin);
+    }
+
+    #[test]
+    fn blur_handles_extreme_sigma() {
+        let canvas = pixer_canvas_new(16, 16, 9, 9, 9, 255);
+        for sigma in [f32::MIN_POSITIVE / 2.0, 1e-30] {
+            let out = pixer_blur(canvas, sigma);
+            let pixel = with_image(out, |img| img.to_rgba8().get_pixel(0, 0).0).unwrap();
+            assert_eq!(pixel, [9, 9, 9, 255]);
+            pixer_free(out);
+        }
+        for sigma in [1e5, f32::INFINITY, f32::NAN, -1.0] {
+            assert!(pixer_blur(canvas, sigma).is_null());
+        }
+        pixer_free(canvas);
+    }
+
+    #[test]
+    fn hollow_rect_outlines_once_and_ignores_off_canvas_length() {
+        let canvas = pixer_canvas_new(10, 10, 0, 0, 0, 255);
+        pixer_draw_hollow_rect(canvas, 1, 1, 4, 4, 255, 255, 255, 128);
+        let img = with_image(canvas, |img| img.to_rgba8()).unwrap();
+        // Corners and edges get exactly one blend; the inside none.
+        assert_eq!(img.get_pixel(1, 1), img.get_pixel(2, 1));
+        assert_eq!(img.get_pixel(4, 4), img.get_pixel(1, 2));
+        assert_eq!(img.get_pixel(2, 2).0, [0, 0, 0, 255]);
+
+        let started = std::time::Instant::now();
+        pixer_draw_hollow_rect(canvas, -5, -5, i32::MAX as u32, i32::MAX as u32, 1, 1, 1, 255);
+        assert!(started.elapsed().as_secs() < 1);
+        pixer_free(canvas);
+    }
+
+    #[test]
+    fn guard_turns_a_panic_into_the_fallback() {
+        assert_eq!(guard(7, || panic!("boom")), 7);
+    }
+
+
+    #[test]
+    fn every_pixel_layout_encodes_to_every_format() {
+        use DynamicImage as D;
+        let base = D::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba([9, 8, 7, 200])));
+        let layouts = [
+            D::ImageLuma8(base.to_luma8()),
+            D::ImageLumaA8(base.to_luma_alpha8()),
+            D::ImageRgb8(base.to_rgb8()),
+            D::ImageLuma16(base.to_luma16()),
+            D::ImageLumaA16(base.to_luma_alpha16()),
+            D::ImageRgb16(base.to_rgb16()),
+            D::ImageRgba16(base.to_rgba16()),
+            D::ImageRgb32F(base.to_rgb32f()),
+            D::ImageRgba32F(base.to_rgba32f()),
+            base.clone(),
+        ];
+        for image in layouts {
+            let color = image.color();
+            let handle = into_handle(image);
+            for code in 0..7 {
+                let format = [
+                    ImageFormatEnum::Png,
+                    ImageFormatEnum::Jpeg,
+                    ImageFormatEnum::Gif,
+                    ImageFormatEnum::WebP,
+                    ImageFormatEnum::Bmp,
+                    ImageFormatEnum::Ico,
+                    ImageFormatEnum::Tiff,
+                ]
+                .into_iter()
+                .nth(code)
+                .unwrap();
+                let (mut data, mut len) = (std::ptr::null_mut(), 0);
+                let result = pixer_write_to(handle, format, &mut data, &mut len);
+                assert_eq!(result as u32, 0, "{color:?} to format {code}");
+                pixer_free_buffer(data, len);
+            }
+            pixer_free(handle);
+        }
+    }
+
+    #[test]
+    fn overlong_text_is_refused() {
+        let font = include_bytes!("../test-assets/DejaVuSans.ttf");
+        let font = pixer_font_load_from_memory(font.as_ptr(), font.len());
+        let canvas = pixer_canvas_new(8, 8, 0, 0, 0, 255);
+        let text = CString::new("W".repeat(MAX_TEXT_CHARS + 1)).unwrap();
+        let result = pixer_draw_text(canvas, font, 0, 0, 8.0, 1, 1, 1, 255, text.as_ptr());
+        assert_eq!(result as u32, ImageErrorCode::InvalidParameter as u32);
+        assert!(pixer_measure_text_width(font, 8.0, text.as_ptr()).is_infinite());
+        pixer_font_free(font);
+        pixer_free(canvas);
+    }
+
 }
