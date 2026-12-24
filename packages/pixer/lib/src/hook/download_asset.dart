@@ -48,8 +48,6 @@ String createTargetName(OS targetOS, Architecture targetArchitecture, IOSSdk? iO
   return buffer.toString();
 }
 
-/// Computes the MD5 hash of the given [assetFile].
-Future<String> hashAsset(File assetFile) async {
-  final fileHash = md5.convert(await assetFile.readAsBytes()).toString();
-  return fileHash;
-}
+/// Computes the SHA-256 hash of the given [assetFile].
+Future<String> hashAsset(File assetFile) async =>
+    sha256.convert(await assetFile.readAsBytes()).toString();

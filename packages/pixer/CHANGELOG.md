@@ -8,6 +8,7 @@
 - **Changed:** Images with an embedded color profile (Display P3 phone photos, for example) are converted to sRGB on load, so colors are no longer washed out after re-encoding.
 - **Changed:** Much faster `resize` (SIMD, with alpha premultiplied so transparent pixels no longer tint edges), JPEG encode, WebP decode and GIF encode. Pixel values differ slightly from earlier versions.
 - **Fixed:** ICO output of an image without transparency could not be read back.
+- **Changed:** Downloaded binaries are now verified with SHA-256 instead of MD5.
 - **Fixed:** `drawHollowRect` with a very large size no longer takes seconds.
 - **Fixed:** The image format of a file is detected from its content, so a PNG named `.jpg` loads.
 - **Fixed:** Scaled PNG decode now covers the target in both dimensions, no longer overflows on very large downscales, no longer bleeds the color of transparent pixels into edges, and keeps `tRNS` transparency. The intermediate image it returns is a different size than before.

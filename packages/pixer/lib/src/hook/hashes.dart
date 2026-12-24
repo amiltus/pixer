@@ -2,16 +2,16 @@
 //    dart tool/generate_asset_hashes.dart
 
 const assetHashes = <String, String>{
-  'libpixer_android_arm64.so': 'dff6ba41953f1610f1759413bb50b6fb',
-  'libpixer_android_armv7.so': 'a1e39b75e89f42996d623e71d3b865b2',
-  'libpixer_android_x86_64.so': '52ce53cd2484c61e778d460ff400bdf0',
-  'libpixer_ios_arm64.dylib': 'c3e4daea92b315d4f446eaeca399ea8b',
-  'libpixer_ios_sim_arm64.dylib': 'ac1b5f96b9a362e46e5ba9c1bb001218',
-  'libpixer_ios_sim_x86_64.dylib': '5467d0c35a91ba98f9ec981362b6c1a8',
-  'libpixer_linux_aarch64.so': '80a917866e21ecfa88a9bed6f25544dd',
-  'libpixer_linux_x86_64.so': 'd3e14a06fa36e9b073e97b7fef6e6173',
-  'libpixer_macos_arm64.dylib': '4facfcac441d476170389af7971ee2be',
-  'libpixer_macos_x86_64.dylib': '320963b9d499c3009daf2a51810ba156',
-  'pixer_windows_arm64.dll': '444fecdd5336f704ba17cadc77873762',
-  'pixer_windows_x86_64.dll': '47e73deeb7a1def9819d2bf2799be1ff',
+  'libpixer_android_arm64.so': '398b098e2540cd7d23ba71e44a54bc90213373fdd07b36ede748dcc6edf1ca7d',
+  'libpixer_android_armv7.so': '2b7787b5648063019127a137330f085e0e8e9d5cde15322108873312339d09ef',
+  'libpixer_android_x86_64.so': 'e53e5707b4c7e5d360811657428ac1706d14b855eb29671b48f7ce9db479343d',
+  'libpixer_ios_arm64.dylib': '3dc27e07f906b4d7c574ed9d794f16b03cade70f3a5072dff6e46c1617215cd3',
+  'libpixer_ios_sim_arm64.dylib': 'ab39c0daf60b939cb2f6d46158a34240d7d910c05445c8ac95685712900c51dd',
+  'libpixer_ios_sim_x86_64.dylib': 'ad714460f197b3f4b5d3c2179fbe82ce5a0c8b3b6cf5300d15b81b928facdf29',
+  'libpixer_linux_aarch64.so': '26019a5c5b9011a22e6a36e3816771232b6bd501f79d937031624f7d3bbf2e98',
+  'libpixer_linux_x86_64.so': '846eb9cd2c67152ab45f5b7fac58a8743fb49fb2fd6f3fd334e57d72b1a1b3ae',
+  'libpixer_macos_arm64.dylib': '6f0084ece7e2f66eefeac1001709d2eb51c97e1a231b3f41da64874e91b3852b',
+  'libpixer_macos_x86_64.dylib': '3c0e7997cb736b4d66e59776e5389e068d81eda6aad686f318c545146c39ce81',
+  'pixer_windows_arm64.dll': 'a0def7f4dd957ca59a4d3906b182500c1539cbcbd818e99fc226409c684c2af8',
+  'pixer_windows_x86_64.dll': '7cd9c60310e8c8aec8dd187be1544257a2714eb03558eac82ce52dfb5a5eee42',
 };
