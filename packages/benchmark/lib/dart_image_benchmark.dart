@@ -1,98 +1,32 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:benchmark_harness/benchmark_harness.dart';
 import 'package:image/image.dart';
 
-/// Benchmark for resizing images using the dart image package
-class DartImageResizeBenchmark extends BenchmarkBase {
-  DartImageResizeBenchmark(this.targetWidth, this.targetHeight)
-    : super('dart_image.resize_${targetWidth}x$targetHeight');
+/// Operations by name. `image` cannot write WebP, so those are absent.
+Map<String, void Function()> dartImageBenchmarks() {
+  final jpg = File('assets/example_img.jpg').readAsBytesSync();
+  final png = File('assets/example_img.png').readAsBytesSync();
+  final webp = File('assets/example_img.webp').readAsBytesSync();
+  final decoded = decodeJpg(jpg)!;
+  final inputs = {'jpg': jpg, 'png': png, 'webp': webp};
 
-  final int targetWidth;
-  final int targetHeight;
-  late Image image;
+  void Function() resize(int width, int height) => () => copyResize(decoded,
+      width: width, height: height, interpolation: Interpolation.cubic);
 
-  @override
-  void setup() {
-    super.setup();
-    image = decodeImage(File('assets/example_img.jpg').readAsBytesSync())!;
-  }
-
-  @override
-  void run() {
-    copyResize(image, width: targetWidth, height: targetHeight, interpolation: Interpolation.cubic);
-  }
-}
-
-/// Benchmark for loading images using the dart image package
-class DartImageLoadBenchmark extends BenchmarkBase {
-  DartImageLoadBenchmark() : super('dart_image.load');
-
-  late Uint8List imageBytes;
-
-  @override
-  void setup() {
-    super.setup();
-    imageBytes = Uint8List.fromList(File('assets/example_img.jpg').readAsBytesSync());
-  }
-
-  @override
-  void run() {
-    decodeImage(imageBytes);
-  }
-}
-
-/// Benchmark for encoding images using the dart image package
-class DartImageEncodeBenchmark extends BenchmarkBase {
-  DartImageEncodeBenchmark() : super('dart_image.encode_jpeg');
-
-  late Image image;
-
-  @override
-  void setup() {
-    super.setup();
-    image = decodeImage(File('assets/example_img.jpg').readAsBytesSync())!;
-  }
-
-  @override
-  void run() {
-    encodeJpg(image);
-  }
-}
-
-/// Benchmark for rotating images using the dart image package
-class DartImageRotateBenchmark extends BenchmarkBase {
-  DartImageRotateBenchmark() : super('dart_image.rotate_90');
-
-  late Image image;
-
-  @override
-  void setup() {
-    super.setup();
-    image = decodeImage(File('assets/example_img.jpg').readAsBytesSync())!;
-  }
-
-  @override
-  void run() {
-    copyRotate(image, angle: 90);
-  }
-}
-
-/// Benchmark for flipping images using the dart image package
-class DartImageFlipBenchmark extends BenchmarkBase {
-  DartImageFlipBenchmark() : super('dart_image.flip_horizontal');
-
-  late Image image;
-
-  @override
-  void setup() {
-    super.setup();
-    image = decodeImage(File('assets/example_img.jpg').readAsBytesSync())!;
-  }
-
-  @override
-  void run() {
-    flipHorizontal(image);
-  }
+  return {
+    for (final MapEntry(key: format, value: bytes) in inputs.entries)
+      'decode_$format': () => decodeImage(bytes),
+    'resize_320x180': resize(320, 180),
+    'resize_800x450': resize(800, 450),
+    'resize_3840x2160': resize(3840, 2160),
+    'encode_jpeg_q90': () => encodeJpg(decoded, quality: 90),
+    'rotate_90': () => copyRotate(decoded, angle: 90),
+    // flipHorizontal changes its argument, which is harmless to repeat.
+    'flip_horizontal': () => flipHorizontal(decoded),
+    for (final MapEntry(key: format, value: bytes) in inputs.entries)
+      'thumbnail_${format}_to_jpeg': () => encodeJpg(
+          copyResize(decodeImage(bytes)!,
+              width: 300, interpolation: Interpolation.cubic),
+          quality: 80),
+  };
 }

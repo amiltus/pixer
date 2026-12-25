@@ -1,42 +1,31 @@
 # Benchmarks
 
-Comprehensive benchmarks comparing `pixer` (Rust-backed) with the pure Dart `image` package.
+Compares `pixer` with the pure Dart [`image`](https://pub.dev/packages/image)
+package and with [`sharp`](https://sharp.pixelplumbing.com) (libvips, C/C++).
 
-## Running Benchmarks
+## Running
+
+From this directory, `sharp` first so its numbers are included in the table:
 
 ```bash
+npm install
+node sharp/bench.js
 dart run bin/main.dart
 ```
 
-## Benchmark Results
+The Dart run prints a Markdown table and writes `benchmark_results.json`, which
+also records the machine and versions.
 
-_Last updated: May 17, 2026_
+## Method
 
-| Operation            | pixer (μs) | image (μs) | Speedup   |
-| -------------------- | ---------- | ---------- | --------- |
-| **Resize 800x600**   | 149,562    | 3,211,790  | **21.5x** |
-| **Resize 1920x1080** | 864        | 4,941      | **5.7x**  |
-| **Resize 3840x2160** | 903,944    | 56,847,694 | **62.9x** |
-| **Load**             | 59,613     | 633,168    | **10.6x** |
-| **Encode JPEG**      | 201,714    | 1,211,010  | **6.0x**  |
-| **Rotate 90°**       | 16,463     | 305,783    | **18.6x** |
-| **Flip Horizontal**  | 13,892     | 377,647    | **27.2x** |
+- Inputs are one 1920x1080 photo saved as JPEG, PNG and WebP (`assets/`).
+- Each figure is the median of 5 to 30 runs, after one warm-up.
+- Resizes stretch to the exact size with a cubic (Catmull-Rom) filter.
+- Thumbnails decode, fit within 300x300 and encode at quality 80, each library
+  using its own shortcut for decoding at a reduced size where it has one.
+- The libraries do not do identical work: `sharp` uses several threads, and
+  their filters and encoders differ, so treat small gaps as ties.
 
-Note: Image given as input for all operations is a Full HD (1920x1080) JPEG image.
+## Results
 
-### Key Findings
-
-- **Massive 4K Performance**: `pixer` is **62.9x faster** at resizing 4K images
-- **Consistent Advantages**: Speedups range from 5.7x to 62.9x across all operations
-- **Memory Efficient**: Rust-backed implementation with proper resource management
-- **Production Ready**: Significant performance gains for real-world image processing tasks
-
-## Expected Results
-
-`pixer` should demonstrate significant performance advantages, especially for:
-
-- Large image resizing (4K)
-- Encoding operations
-- Batch transformations
-
-The Rust-backed implementation typically shows 5-60x performance improvements depending on the operation.
+Not yet published.
