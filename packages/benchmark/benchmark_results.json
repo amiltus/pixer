@@ -1,0 +1,92 @@
+{
+  "timestamp": "2026-12-25T12:08:24.297746",
+  "os": "macos Version 26.5.2 (Build 25F84)",
+  "processors": 11,
+  "dart": "3.14.0 (stable) (Wed Nov 4 16:28:39 2026 -0800) on \"macos_arm64\"",
+  "sharp": "0.34.5",
+  "libvips": "8.17.3",
+  "results": {
+    "decode_jpg": {
+      "pixer_ms": 6.8,
+      "dart_image_ms": 75.44,
+      "sharp_ms": 8.45
+    },
+    "decode_png": {
+      "pixer_ms": 11.51,
+      "dart_image_ms": 55.3,
+      "sharp_ms": 17.8
+    },
+    "decode_webp": {
+      "pixer_ms": 17.02,
+      "dart_image_ms": 121.74,
+      "sharp_ms": 21.12
+    },
+    "resize_320x180": {
+      "pixer_ms": 1.6,
+      "dart_image_ms": 44.6,
+      "sharp_ms": 1
+    },
+    "resize_800x450": {
+      "pixer_ms": 3.48,
+      "dart_image_ms": 277.14,
+      "sharp_ms": 1.06
+    },
+    "resize_3840x2160": {
+      "pixer_ms": 16.44,
+      "dart_image_ms": 6472.51,
+      "sharp_ms": 22.55
+    },
+    "encode_jpeg_q90": {
+      "pixer_ms": 6.42,
+      "dart_image_ms": 102.47,
+      "sharp_ms": 6.73
+    },
+    "encode_webp_q80": {
+      "pixer_ms": 111.14,
+      "dart_image_ms": null,
+      "sharp_ms": 126.23
+    },
+    "rotate_90": {
+      "pixer_ms": 1.81,
+      "dart_image_ms": 33.98,
+      "sharp_ms": 1.54
+    },
+    "flip_horizontal": {
+      "pixer_ms": 1.81,
+      "dart_image_ms": 40.53,
+      "sharp_ms": 0.77
+    },
+    "thumbnail_jpg_to_jpeg": {
+      "pixer_ms": 5.45,
+      "dart_image_ms": 126.22,
+      "sharp_ms": 6.05
+    },
+    "thumbnail_jpg_to_webp": {
+      "pixer_ms": 8.78,
+      "dart_image_ms": null,
+      "sharp_ms": 9.5
+    },
+    "thumbnail_png_to_jpeg": {
+      "pixer_ms": 14.47,
+      "dart_image_ms": 102.89,
+      "sharp_ms": 18.84
+    },
+    "thumbnail_png_to_webp": {
+      "pixer_ms": 17.36,
+      "dart_image_ms": null,
+      "sharp_ms": 22.34
+    },
+    "thumbnail_webp_to_jpeg": {
+      "pixer_ms": 17.07,
+      "dart_image_ms": 171.41,
+      "sharp_ms": 15.34
+    },
+    "thumbnail_webp_to_webp": {
+      "pixer_ms": 20.83,
+      "dart_image_ms": null,
+      "sharp_ms": 18.81
+    }
+  },
+  "node": "v24.11.0",
+  "machine": "Apple M3 Pro, 18 GB"
+}

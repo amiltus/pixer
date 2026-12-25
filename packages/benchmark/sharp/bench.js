@@ -39,7 +39,7 @@ async function median(run) {
       decoded().resize(w, h, { fit: 'fill', kernel: 'cubic' }).raw().toBuffer());
   }
   await add('encode_jpeg_q90', () =>
-    decoded().jpeg({ quality: 90, chromaSubsampling: '4:4:4' }).toBuffer());
+    decoded().jpeg({ quality: 90, chromaSubsampling: '4:4:4', optimiseCoding: false }).toBuffer());
   await add('encode_webp_q80', () => decoded().webp({ quality: 80 }).toBuffer());
   await add('rotate_90', () => decoded().rotate(90).raw().toBuffer());
   await add('flip_horizontal', () => decoded().flop().raw().toBuffer());
@@ -47,7 +47,7 @@ async function median(run) {
   for (const ext of ['jpg', 'png', 'webp']) {
     const bytes = input(ext);
     const thumbnail = () => sharp(bytes).rotate().resize(300, 300, { fit: 'inside' });
-    await add(`thumbnail_${ext}_to_jpeg`, () => thumbnail().jpeg({ quality: 80 }).toBuffer());
+    await add(`thumbnail_${ext}_to_jpeg`, () => thumbnail().jpeg({ quality: 80, optimiseCoding: false }).toBuffer());
     await add(`thumbnail_${ext}_to_webp`, () => thumbnail().webp({ quality: 80 }).toBuffer());
   }
 
