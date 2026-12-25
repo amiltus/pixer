@@ -2,16 +2,16 @@
 //    dart tool/generate_asset_hashes.dart
 
 const assetHashes = <String, String>{
-  'libpixer_android_arm64.so': 'a3b69a38914aaf66b610ce9f774fae669df9f9f0846145e59cf8ca38d6bfe771',
-  'libpixer_android_armv7.so': '203fa1af599fc2f8a495dc41bde143b67dcda61cc850316a48240e97667e32e3',
-  'libpixer_android_x86_64.so': '722063ba989c0fb1275e546d0fb3a707a8b0c176f30453f8745499b14cdcfd94',
-  'libpixer_ios_arm64.dylib': '5b32a5f3f15b0f7f844c008fb592fa6cd3b67d54ccfdbda2fd34002a84e532b2',
-  'libpixer_ios_sim_arm64.dylib': '2b7e8a2cf68bef1e7cca37b5cce3a2b19f9197674928c31cc86a0c95d1966882',
-  'libpixer_ios_sim_x86_64.dylib': '10a3119acda9a86240e4bcf235cbbf40f2205560b23b488d98e9eb39bc5d1404',
-  'libpixer_linux_aarch64.so': 'feea0efeb85c8756654e35f7799bf2d3a13cf2e8717e89d7276a9c39f9d2b0b8',
-  'libpixer_linux_x86_64.so': 'eab8d0f2086fac7d69ccf7f78dbd021971b391783e5af18feeb1267a5d8ea569',
-  'libpixer_macos_arm64.dylib': '51114eb182411fc999dc7bc1818410f44e9f0beeb614378760102dea442e181d',
-  'libpixer_macos_x86_64.dylib': '7684e65cd508265ed1247494dcddce07615f9644b41e9e75142adf524df0b676',
-  'pixer_windows_arm64.dll': '03e7f176510d4116e74c1deccf3c8730b2ee70372bfc385b99fb962ea082a98f',
-  'pixer_windows_x86_64.dll': '6bd3e0b3a6c781d8c686435b4d892d3263c8fc49a1853fd13fcf89631d9db156',
+  'libpixer_android_arm64.so': 'd948c5b5e57fc5dbcc9e01457255e37d992bf2ff9bf1acc4bf7a9e4993047fb5',
+  'libpixer_android_armv7.so': '948094362b70a69d5e526afaeb7bd20e22425680b3de009f39104cd928375ffb',
+  'libpixer_android_x86_64.so': 'd183d417849d482fe31790330dd2b2902b738c95cb47b1c8e478625f259a118c',
+  'libpixer_ios_arm64.dylib': 'a6915422f10c880fe166d7d9d6ee66f33653b572182b8ba339e69eb3da7f7995',
+  'libpixer_ios_sim_arm64.dylib': '66561c3218e6023673367fa59d28248022ff81756887ead74d9172776df5ee76',
+  'libpixer_ios_sim_x86_64.dylib': 'd2e7c528e604c93c1c7f7d6f91a0d8ed4ba6f4c42cd546cbced21b8e177228fc',
+  'libpixer_linux_aarch64.so': '95dc5102c5d52cef841f78161e2bc584f8b103ef65c367e648c09eae675c0a0e',
+  'libpixer_linux_x86_64.so': '109b666be25226333af46ad960f1cad0a29834266db65efaec3c74e259a8c752',
+  'libpixer_macos_arm64.dylib': '6121fd22a35885b8afa2ec2bc867190dd15483290681e1d8bef4e54bc5d28437',
+  'libpixer_macos_x86_64.dylib': '76608b5ce2ddacf0eea92d67d8253014e0a1fbeaef4e3ec083d74eec6acbd79b',
+  'pixer_windows_arm64.dll': '75e209cd5221ac90d4ee5cf2df9a05689f840acd926cb24dc5f9bb371da670ed',
+  'pixer_windows_x86_64.dll': '4a7b68f7bea8fc740ff24894d58602b70d0d1c451b5d11e978c37fb5311998d9',
 };
