@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "description": "libvips side of the pixer benchmarks",
+  "scripts": { "bench": "node sharp/bench.js" },
+  "devDependencies": { "sharp": "0.34.5" }
+}
