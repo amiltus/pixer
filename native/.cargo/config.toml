@@ -1,3 +1,8 @@
+# Do not add `rustflags` here (including the Android max-page-size flag).
+# native_toolchain_rust already aligns 64-bit Android builds to 16 KB, and
+# turns that off when it finds rustflags in any Cargo config, while its cargo
+# invocation from packages/pixer/ never reads this file.
+
 [target.aarch64-unknown-linux-gnu]
 linker = "aarch64-linux-gnu-gcc"
 

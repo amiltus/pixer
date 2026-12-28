@@ -187,6 +187,27 @@ jobs:
           mv .dart_tool/pixer/shared/**/target/aarch64-pc-windows-msvc/release/pixer.dll libs/pixer_windows_arm64.dll
           mv .dart_tool/pixer/shared/**/target/x86_64-pc-windows-msvc/release/pixer.dll libs/pixer_windows_x86_64.dll
 
+      # Google Play needs 64-bit libraries aligned for 16 KB pages.
+      # native_toolchain_rust sets the linker flag, but silently drops it if any
+      # Cargo config declares rustflags, so check what was actually built.
+      - name: Check Android 16 KB page alignment
+        if: matrix.os == 'ubuntu'
+        run: |
+          for lib in libs/libpixer_android_arm64.so libs/libpixer_android_x86_64.so; do
+            aligns=$(readelf -lW "$lib" | awk '$1 == "LOAD" { print $NF }')
+            if [ -z "$aligns" ]; then
+              echo "::error::no LOAD segments read from $lib"
+              exit 1
+            fi
+            for align in $aligns; do
+              if (( align < 0x4000 )); then
+                echo "::error::$lib has a segment aligned to $align, below 16 KB"
+                exit 1
+              fi
+            done
+            echo "$lib: ok"
+          done
+
       - name: Upload artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
